@@ -744,8 +744,6 @@ class LyricsTests(unittest.TestCase):
 
     def test_lookup_retries_with_cleaned_title_and_unicode(self):
         base, calls = self.serve(lambda p, q: {"syncedLyrics": "[00:01.00] こんにちは"} if (p == "/api/get" and q["track_name"] == "ユメマカセ") else None)
-        res = engine.lrclib_lookup("SOIL", "ユメマカセ feat. Yojiro Noda", "DAPPER", 217)
-        self.assertIsNone(res) if False else None
         res = engine.lrclib_lookup("SOIL", "ユメマカセ feat. Yojiro Noda", "DAPPER", 217, base=base)
         self.assertEqual(res.lines[0][1], "こんにちは")
         self.assertEqual([c[1]["track_name"] for c in calls], ["ユメマカセ feat. Yojiro Noda", "ユメマカセ"])
