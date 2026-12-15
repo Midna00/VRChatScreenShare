@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import unicodedata
 import urllib.parse
 import urllib.request
 from collections import deque
@@ -2897,6 +2898,9 @@ class MediaWatcher:
 # 歌詞(LRCLIB: 無料の公開データベース。曲名・アーティスト・曲の長さで検索し、再生位置に合わせて、いまの行を出す)
 # --------------------------------------------------------------------------
 LRCLIB_BASE = "https://lrclib.net"
+LYRIC_NUDGE_SEC = 0.5        # 「歌詞を早める・遅らせる」の 1 回分(秒)。データベースの時刻がずれている曲を、その場で直す
+LYRIC_OFFSET_MAX = 10.0
+LYRIC_OFFSETS_KEEP = 300     # 覚えておく曲の数(古いものから消す)
 _LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
 
 
@@ -2961,9 +2965,18 @@ def title_variants(title: str) -> list[str]:
     t = re.sub(r"\s*[\(\[（［][^)\]）］]*[\)\]）］]\s*", " ", title).strip()
     t = re.sub(r"\s+(feat\.?|ft\.?|featuring)\s+.*$", "", t, flags=re.I).strip()
     t = re.sub(r"\s+-\s+.*(remaster|version|ver\.|mix|edit|live).*$", "", t, flags=re.I).strip()
+    t = re.sub(r"\s+[-~〜～][^-~〜～]+[-~〜～]$", "", t).strip()        # 日本の曲の副題("娑婆堕罵 -Shabadaba-"、"曲名 〜副題〜")
     if t and t not in out:
         out.append(t)
     return out
+
+
+def _norm(s: str) -> str:
+    """比べるための形: 全角・半角、大文字・小文字、空白・記号の違いをなくす。"""
+    return "".join(ch for ch in unicodedata.normalize("NFKC", s).casefold() if ch.isalnum())
+
+
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
 
 def _lrclib_json(url: str, timeout: float) -> Any:
@@ -2990,6 +3003,7 @@ def _as_lyrics(d: Any) -> Optional[Lyrics]:
 def lrclib_lookup(artist: str, title: str, album: str, duration: float,
                   base: str = LRCLIB_BASE, timeout: float = 8.0) -> Optional[Lyrics]:
     """LRCLIB で歌詞を探す。時刻つきの歌詞を優先し、無ければ、時刻なしの歌詞を返す。見つからなければ None。"""
+    artist = artist.split(" — ")[0].strip()        # Apple Music は、歌手名の欄に「歌手 — アルバム」を入れる
     best_plain: Optional[Lyrics] = None
     for t in title_variants(title):
         params = {"artist_name": artist, "track_name": t, "album_name": album}
@@ -3015,6 +3029,29 @@ def lrclib_lookup(artist: str, title: str, album: str, duration: float,
                 cands.append((diff, got))
         if cands:
             return min(cands, key=lambda x: x[0])[1]
+    # 曲名だけで探す。Spotify は歌手名を日本語で出し、データベースは英字で持っている曲(藤井 風 → Fujii Kaze)。
+    # 違う曲を拾わないよう、曲名が同じで、長さの差が 1 秒以内のものに限る。そのうえで、歌手名が似ているか、
+    # 「日本語の曲名・日本語の歌手名 → 英字の歌手名」(読みを英字にした名前)のときだけ使う(英語のありふれた曲名は、別の曲と重なりやすい)
+    if duration and duration > 0:
+        want = {_norm(v) for v in title_variants(title)}
+        short = title_variants(title)[-1]
+        romaji_ok = bool(_CJK.search(short)) and bool(_CJK.search(artist))
+        na = _norm(artist)
+        res = _lrclib_json(f"{base}/api/search?{urllib.parse.urlencode({'q': short})}", timeout)
+        cands = []
+        for item in res if isinstance(res, list) else []:
+            if _norm(title_variants(str(item.get("trackName") or ""))[-1]) not in want:
+                continue
+            diff = abs(float(item.get("duration") or 0) - duration)
+            ia_raw = str(item.get("artistName") or "")
+            ia = _norm(ia_raw)
+            if diff > 1.0 or not ((na and ia and (na in ia or ia in na)) or (romaji_ok and ia and not _CJK.search(ia_raw))):
+                continue
+            got = _as_lyrics(item)
+            if got and got.synced:
+                cands.append((diff, ia, got))
+        if len({ia for _, ia, _ in cands}) == 1:          # 別々の歌手の曲が当てはまるときは、どれが正しいか分からないので、使わない
+            return min(cands, key=lambda x: x[0])[2]
     return best_plain
 
 
@@ -3955,6 +3992,8 @@ class Streamer:
         self._artist_file = d / "nowplaying_artist.txt"
         self._cover_file = d / "nowplaying_cover.png"
         self._lyric_file = d / "nowplaying_lyric.txt"
+        self._lyric_offsets_file = paths.data_dir() / "lyric_offsets.json"    # 曲ごとの、歌詞のタイミングの調整(秒。正 = 遅らせる)
+        self._lyric_offsets: Optional[dict[str, float]] = None                 # 初めて使うときに読む
         self._lyric2_file = d / "nowplaying_lyric2.txt"
         self._progress_file = d / "nowplaying_progress.txt"
         self._overlay_file = d / "nowplaying_overlay.png"
@@ -4096,7 +4135,8 @@ class Streamer:
                           "artist": self.now_artist, "status": self.now_status, "cover": self.cover_ok,
                           "app": self.music_app,
                           "lyrics": self._lyrics_feed.status if (self.settings is None or self.settings.lyrics) else "off",
-                          "lyric": self.now_lyric},
+                          "lyric": self.now_lyric,
+                          "lyric_offset": self.lyric_offset(self.now_artist, self.now_title) if self.now_title else 0.0},
             }
 
     def _video_stats(self) -> dict:
@@ -4446,7 +4486,7 @@ class Streamer:
             lyr = feed.lyrics
             pos = estimate_position(info, time.time())
             if lyr and lyr.synced and pos is not None:
-                lines = lyric_at(lyr.lines, pos)
+                lines = lyric_at(lyr.lines, pos - self.lyric_offset(str(info["artist"]), str(info["title"])))
         else:
             feed.reset()
         self.now_lyric = lines[0]
@@ -4457,6 +4497,43 @@ class Streamer:
                 log.exception("歌詞のファイルを書けません")
                 return last
         return lines
+
+    def _offsets(self) -> dict[str, float]:
+        if self._lyric_offsets is None:
+            offs: dict[str, float] = {}
+            try:
+                d = json.loads(self._lyric_offsets_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                d = {}
+            for k, v in (d.items() if isinstance(d, dict) else ()):
+                if isinstance(k, str) and isinstance(v, (int, float)) and math.isfinite(v):
+                    offs[k] = max(-LYRIC_OFFSET_MAX, min(LYRIC_OFFSET_MAX, float(v)))
+            self._lyric_offsets = offs
+        return self._lyric_offsets
+
+    def lyric_offset(self, artist: str, title: str) -> float:
+        return self._offsets().get(f"{artist}|{title}", 0.0)
+
+    def nudge_lyrics(self, delta: float) -> tuple[bool, str]:
+        """いまの曲の歌詞を、delta 秒、遅らせる(負なら、早める)。曲ごとに覚えて、次に流れたときも使う。"""
+        if self._lyrics_feed.status != "synced" or not self.now_title:
+            return False, "時刻つきの歌詞が出ている曲で、使えます"
+        offs = self._offsets()
+        key = f"{self.now_artist}|{self.now_title}"
+        v = round(max(-LYRIC_OFFSET_MAX, min(LYRIC_OFFSET_MAX, offs.pop(key, 0.0) + delta)), 2)
+        if v:
+            offs[key] = v                                  # 最後に直した曲を、後ろへ(古いものから消す)
+        while len(offs) > LYRIC_OFFSETS_KEEP:
+            offs.pop(next(iter(offs)))
+        try:
+            tmp = self._lyric_offsets_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(offs, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._lyric_offsets_file)
+        except OSError:
+            log.exception("歌詞のタイミングを保存できません")
+        if not v:
+            return True, "この曲の歌詞のタイミングを、元に戻しました"
+        return True, f"この曲の歌詞を {abs(v):.1f} 秒{'遅らせて' if v > 0 else '早めて'}います"
 
     def _music_loop(self, gen: int) -> None:
         last_text: Optional[tuple[str, str]] = None
@@ -6072,6 +6149,8 @@ class Streamer:
         if action == "replay":
             ok, why = self.save_replay()
             return ok, ("リプレイを保存しています…" if ok else why)
+        if action in ("lyrics_earlier", "lyrics_later"):
+            return self.nudge_lyrics(-LYRIC_NUDGE_SEC if action == "lyrics_earlier" else LYRIC_NUDGE_SEC)
         return False, "不明な操作です"
 
     # -- 録画・リプレイバッファ(OBS の「録画」「リプレイバッファ」に相当) --

@@ -171,6 +171,10 @@
           </div>
           <p class="nowplaying" id="live-nowplaying" hidden></p>
           <p class="lyric-status" id="live-lyrics" hidden></p>
+          <div class="lyric-adjust" id="lyric-adjust" role="group" aria-label="この曲の歌詞のタイミング" hidden>
+            <button type="button" class="btn small" id="btn-lyric-earlier">歌詞を早める</button>
+            <button type="button" class="btn small" id="btn-lyric-later">歌詞を遅らせる</button>
+          </div>
 
           <div id="follow-chip" class="chip follow-chip" role="status" hidden></div>
           <div id="world-chip" class="chip follow-chip" role="status" hidden></div>
@@ -612,6 +616,10 @@
               <input id="hk-hide" type="text" class="hk-input" readonly placeholder="なし" aria-label="映像を隠すホットキー"><button type="button" class="btn small" data-clear="hide" aria-label="映像を隠すホットキーを消す">消す</button></div>
             <div class="cell hk-row"><span class="cell-text"><span class="cell-label">リプレイを保存</span><span class="cell-sub" id="hk-replay-msg">「録画」で、リプレイバッファを、オンにしたとき</span></span>
               <input id="hk-replay" type="text" class="hk-input" readonly placeholder="なし" aria-label="リプレイを保存するホットキー"><button type="button" class="btn small" data-clear="replay" aria-label="リプレイのホットキーを消す">消す</button></div>
+            <div class="cell hk-row"><span class="cell-text"><span class="cell-label">歌詞を早める(0.5 秒)</span><span class="cell-sub" id="hk-lyrics_earlier-msg">音楽モードで、歌詞が歌より遅れて出る曲に。曲ごとに覚えます</span></span>
+              <input id="hk-lyrics_earlier" type="text" class="hk-input" readonly placeholder="なし" aria-label="歌詞を早めるホットキー"><button type="button" class="btn small" data-clear="lyrics_earlier" aria-label="歌詞を早めるホットキーを消す">消す</button></div>
+            <div class="cell hk-row"><span class="cell-text"><span class="cell-label">歌詞を遅らせる(0.5 秒)</span><span class="cell-sub" id="hk-lyrics_later-msg">音楽モードで、歌詞が歌より先に出る曲に。曲ごとに覚えます</span></span>
+              <input id="hk-lyrics_later" type="text" class="hk-input" readonly placeholder="なし" aria-label="歌詞を遅らせるホットキー"><button type="button" class="btn small" data-clear="lyrics_later" aria-label="歌詞を遅らせるホットキーを消す">消す</button></div>
           </div>
           <p class="footnote">欄を選んで、使いたいキーを押してください(例: Ctrl + Alt + M)。Ctrl・Alt・Shift・Win のどれかを、いっしょに押します(F1〜F24 は、単独でも使えます)。消すときは、欄で Esc か Delete を押します。</p>
         </fieldset>

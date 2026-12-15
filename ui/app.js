@@ -511,7 +511,9 @@ function renderLive() {
                    error: '歌詞: 取得できませんでした(インターネット接続を確認してください)' };
   const lyState = st.music && st.music.lyrics;
   ly.hidden = settings.source !== 'music' || !lyText[lyState];
-  if (!ly.hidden) ly.textContent = lyText[lyState];
+  const off = (st.music && st.music.lyric_offset) || 0;
+  if (!ly.hidden) ly.textContent = lyText[lyState] + (lyState === 'synced' && off ? `(この曲は ${Math.abs(off).toFixed(1)} 秒${off > 0 ? '遅らせて' : '早めて'}います)` : '');
+  $('#lyric-adjust').hidden = ly.hidden || lyState !== 'synced';     // 歌詞が歌とずれる曲を、その場で直す(曲ごとに覚える)
   const hasWarn = Object.keys(st.warnings || {}).length > 0;
   $('.status').classList.toggle('warn', hasWarn);
   $('#live-title').textContent = hasWarn ? '配信中(注意があります)' : '配信中';
@@ -979,7 +981,7 @@ $('#set-replay').addEventListener('change', e => { settings.replay_seconds = +e.
 $('#btn-open-videos').addEventListener('click', async () => { const r = await api('/api/open-videos', {}); if (!r.ok) toastErr(r.error || '開けませんでした'); });
 
 // ホットキー: 欄を選んで、キーを押す
-const HK_NAMES = ['mute', 'hide', 'replay'];
+const HK_NAMES = ['mute', 'hide', 'replay', 'lyrics_earlier', 'lyrics_later'];
 function hkFromEvent(e) {
   if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return null;
   const c = e.code;
@@ -1026,6 +1028,7 @@ function renderHotkeys() {
     else if (st.active && st.active[n]) msg.textContent = '有効です';
     else if (n === 'hide') msg.textContent = 'ウィンドウ配信のときだけ';
     else if (n === 'replay') msg.textContent = '「録画」で、リプレイバッファを、オンにしたとき';
+    else if (n.startsWith('lyrics_')) msg.textContent = `音楽モードで、歌詞が歌より${n === 'lyrics_earlier' ? '遅れて' : '先に'}出る曲に。曲ごとに覚えます`;
     else msg.textContent = '';
   });
 }
@@ -1344,6 +1347,8 @@ $('#btn-resync').addEventListener('click', async () => {
 });
 $('#btn-mute').addEventListener('click', () => control('mute'));
 $('#btn-hide').addEventListener('click', () => control('hide'));
+$('#btn-lyric-earlier').addEventListener('click', () => control('lyrics_earlier'));
+$('#btn-lyric-later').addEventListener('click', () => control('lyrics_later'));
 $('#btn-replay').addEventListener('click', () => control('replay'));
 
 /** TopazChat(720p まで)。送信の状態と、視聴用のリンク(ワールドのプレイヤーには、配信キーを入力済みなので、リンクは、ふつうのプレイヤー向け)。 */

@@ -35,7 +35,7 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 ### 配信中の操作
 | 経路 | 本文 | 検証・動作 |
 |---|---|---|
-| `POST /api/control` | `{action}` | `mute` / `hide` / `replay`(ホットキーと同じ)。不明な値は 400 |
+| `POST /api/control` | `{action}` | `mute` / `hide` / `replay` / `lyrics_earlier` / `lyrics_later`(ホットキーと同じ。歌詞は 0.5 秒ずつ、曲ごとに `lyric_offsets.json` へ覚える)。不明な値は 400 |
 | `POST /api/audio` | `{audio_device}` | 取り込む音を切り替え(同じ形式なら、配信は止まらない) |
 | `POST /api/mixer` | `{exe, vol?, mute?}` | アプリごとの音量(0〜150)・ミュート |
 | `POST /api/window` | `{hwnd}` か `{monitor}` | 映すウィンドウ・画面を、配信中に変える。`hwnd:0` は、自動の追従に戻す。型・範囲を検証(bool・文字列・負数・2^63 以上は 400) |

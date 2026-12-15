@@ -293,6 +293,7 @@ a.cell:focus-visible, button.cell:focus-visible { box-shadow: inset 0 0 0 0.2143
 .status.warn .dot, .status.warn .dot::after { background: var(--orange); border-color: var(--orange); }
 .nowplaying { margin: -0.4rem 0.2rem 0.9rem; color: var(--text-2); overflow-wrap: anywhere; }
 .lyric-status { margin: -0.6rem 0.2rem 0.9rem; color: var(--text-2); font: var(--t-sub); }
+.lyric-adjust { display: flex; gap: 0.5714rem; margin: -0.4rem 0.2rem 0.9rem; }
 
 .card { background: var(--surface); border-radius: var(--r-group); box-shadow: var(--shadow-card); padding: 1.1429rem; }
 .card-label { font: var(--t-foot); font-weight: 600; color: var(--text-2); margin: 0 0.2857rem 0.5714rem; }

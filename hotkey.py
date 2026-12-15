@@ -19,7 +19,7 @@ from typing import Callable, Optional
 
 log = logging.getLogger("vrcshare.hotkey")
 
-ACTIONS = ("mute", "hide", "replay")
+ACTIONS = ("mute", "hide", "replay", "lyrics_earlier", "lyrics_later")
 MODS = {"alt": 0x0001, "ctrl": 0x0002, "shift": 0x0004, "win": 0x0008}
 MOD_NOREPEAT = 0x4000
 MOD_ORDER = ("ctrl", "alt", "shift", "win")

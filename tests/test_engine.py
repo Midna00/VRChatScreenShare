@@ -648,7 +648,7 @@ class MusicModeTests(unittest.TestCase):
     def test_snapshot_has_music_state(self):
         snap = engine.Streamer().snapshot()
         self.assertEqual(snap["music"], {"track": "", "spotify": False, "title": "", "artist": "", "status": "", "cover": False,
-                                         "app": "", "lyrics": "idle", "lyric": ""})
+                                         "app": "", "lyrics": "idle", "lyric": "", "lyric_offset": 0.0})
 
     def test_explain_font_failure(self):
         s = engine.Settings(source="music")
@@ -688,6 +688,8 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(engine.title_variants("Song (Remastered 2011)")[-1], "Song")
         self.assertEqual(engine.title_variants("Song - 2011 Remaster")[-1], "Song")
         self.assertEqual(engine.title_variants("Plain"), ["Plain"])
+        self.assertEqual(engine.title_variants("娑婆堕罵 -Shabadaba-")[-1], "娑婆堕罵")        # 日本の曲の副題
+        self.assertEqual(engine.title_variants("曲名 〜副題〜")[-1], "曲名")
 
     # ---- LRCLIB の模擬サーバー ----
     def serve(self, routes):
@@ -757,6 +759,33 @@ class LyricsTests(unittest.TestCase):
         base, _ = self.serve(lambda p, q: {"instrumental": True, "syncedLyrics": "[00:01.00] x"} if p == "/api/get" else None)
         self.assertIsNone(engine.lrclib_lookup("A", "T", "", 200, base=base))
 
+    def test_lookup_title_only_finds_romanized_artist(self):
+        # Spotify は「藤井 風」、データベースは「Fujii Kaze」。曲名と長さで見つける(インストゥルメンタル・別の長さの版は使わない)
+        items = [{"artistName": "Fujii Kaze", "trackName": "旅路 (Instrumental)", "duration": 277, "instrumental": True, "syncedLyrics": "[00:01.00] no"},
+                 {"artistName": "Fujii Kaze", "trackName": "旅路", "duration": 91, "syncedLyrics": "[00:01.00] short"},
+                 {"artistName": "Fujii Kaze", "trackName": "旅路", "duration": 277.4, "syncedLyrics": "[00:01.00] a"}]
+        base, calls = self.serve(lambda p, q: (items if "q" in q else []) if p == "/api/search" else None)
+        self.assertEqual(engine.lrclib_lookup("藤井 風", "旅路", "", 277, base=base).lines, [(1.0, "a")])
+        self.assertEqual(calls[-1][1], {"q": "旅路"})
+
+    def test_lookup_title_only_refuses_unsafe_matches(self):
+        cases = [
+            ("Radwimps", "Lullaby", [{"artistName": "Britti", "trackName": "Lullaby", "duration": 216}]),                 # 英語のありふれた曲名
+            ("SUPER BEAVER", "クライマックス", [{"artistName": "スガシカオ", "trackName": "クライマックス", "duration": 216}]),  # 別の歌手
+            ("藤井 風", "旅路", [{"artistName": "Fujii Kaze", "trackName": "旅路", "duration": 218}]),                     # 長さが違う
+            ("トンボコープ", "フラッシュバック", [{"artistName": "Band A", "trackName": "フラッシュバック", "duration": 216},
+                                              {"artistName": "Band B", "trackName": "フラッシュバック", "duration": 216.5}]),  # どれか分からない
+        ]
+        for artist, title, items in cases:
+            items = [{**i, "syncedLyrics": "[00:01.00] x"} for i in items]
+            base, _ = self.serve(lambda p, q, items=items: (items if "q" in q else []) if p == "/api/search" else None)
+            self.assertIsNone(engine.lrclib_lookup(artist, title, "", 216, base=base), (artist, title))
+
+    def test_lookup_apple_music_artist_field(self):
+        base, calls = self.serve(lambda p, q: {"syncedLyrics": "[00:01.00] a"} if p == "/api/get" else None)
+        engine.lrclib_lookup("A — Album", "T", "Album", 200, base=base)
+        self.assertEqual(calls[0][1]["artist_name"], "A")         # Apple Music は、歌手名の欄に「歌手 — アルバム」を入れる
+
     def test_lookup_network_error_raises(self):
         with self.assertRaises(Exception):
             engine.lrclib_lookup("A", "T", "", 200, base="http://127.0.0.1:9", timeout=1)
@@ -825,6 +854,37 @@ class LyricsTests(unittest.TestCase):
             # 一時停止中は進まない
             paused = {**info, "status": "Paused", "pos": 25.0}
             self.assertEqual(s._update_lyrics(paused, last), ("third", ""))
+
+    def test_lyric_nudge_per_song_is_applied_and_remembered(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            s = engine.Streamer()
+            s._lyric_file, s._lyric2_file = Path(d) / "l1.txt", Path(d) / "l2.txt"
+            s._lyric_offsets_file = Path(d) / "offsets.json"
+            s.settings = engine.Settings.from_dict({"source": "music"})
+            self.assertFalse(s.control("lyrics_later")[0])                    # 歌詞が出ていないときは、使えない
+            s._lyrics_feed = engine.LyricsFeed(fetch=lambda *a: engine.Lyrics([(0.0, "first"), (10.0, "second"), (20.0, "third")], True))
+            info = {"found": True, "title": "T", "artist": "A", "album": "", "app": "x", "pos": 9.0, "upd": 0, "status": "Paused", "end": 100.0}
+            s.now_title, s.now_artist = "T", "A"
+            s._update_lyrics(info, None)
+            self.wait_status(s._lyrics_feed, "synced")
+            self.assertEqual(s._update_lyrics(info, None), ("first", "second"))
+            self.assertTrue(s.control("lyrics_earlier")[0])
+            ok, msg = s.control("lyrics_earlier")
+            self.assertTrue(ok)
+            self.assertIn("1.0 秒早めて", msg)
+            self.assertEqual(s._update_lyrics(info, None), ("second", "third"))   # 1 秒早く出る
+            other = engine.Streamer()
+            other._lyric_offsets_file = s._lyric_offsets_file
+            self.assertEqual(other.lyric_offset("A", "T"), -1.0)                # 次に流れたときも、使う
+            self.assertEqual(other.lyric_offset("A", "U"), 0.0)                 # ほかの曲には、効かない
+            s.control("lyrics_later")
+            s.control("lyrics_later")
+            self.assertEqual(json.loads(s._lyric_offsets_file.read_text(encoding="utf-8")), {})   # 0 に戻すと、消える
+            s._lyric_offsets_file.write_text("{broken", encoding="utf-8")
+            broken = engine.Streamer()
+            broken._lyric_offsets_file = s._lyric_offsets_file
+            self.assertEqual(broken.lyric_offset("A", "T"), 0.0)                # 壊れたファイルは、空とみなす
 
     def test_update_lyrics_off_clears_lines_and_never_searches(self):
         import tempfile

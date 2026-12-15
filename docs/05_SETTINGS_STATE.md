@@ -3,6 +3,8 @@
 ## 設定(`engine.Settings`、dataclass)
 保存先: `%LOCALAPPDATA%\VRChatScreenShare\settings.json`(`server.save_settings`)。読み込み時に `Settings.from_dict` が、型と範囲を直す(壊れた値でも、落ちない)。
 
+歌詞のタイミングの調整は、別のファイル `%LOCALAPPDATA%\VRChatScreenShare\lyric_offsets.json`(`{"歌手|曲名": 秒}`。正 = 遅らせる。±10 秒まで、300 曲まで。壊れていれば、空とみなす)。
+
 | 項目 | 型・既定 | 意味 |
 |---|---|---|
 | `source` | str | `monitor` / `window` / `music` / `test` |
