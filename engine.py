@@ -121,6 +121,9 @@ S32_INFO = {"defaultSampleRate": 48000, "maxInputChannels": 2, "fmt": "s32le"}
 LIMITER = "alimiter=limit=0.891:level_out=0.891:attack=5:release=60"
 # 自動音量。60 ミリ秒の枠・3 枠の窓で、すばやく追いつく(実測: 大きい区間と小さい区間の差 20.2 dB → 約 13.8 dB。追加の遅れは、約 0.2 秒)。
 # 最大の持ち上げは 15 倍(約 24 dB)まで: 無音に近い部分の雑音を、持ち上げすぎない
+AUDIO_BACKLOG_SEC = 0.5          # L3: 取り込んだ音を溜める上限(秒)。ffmpeg が詰まったあとに、遅れたまま流し続けない(以前は 2 秒)
+FFMPEG_STALL_SEC = 15.0          # S3: ffmpeg の出力がこれだけ止まったら、立ち上げ直す
+FFMPEG_STARTUP_GRACE_SEC = 15.0  # 起動直後は、最初の出力まで、さらにこれだけ待つ
 BLACKOUT_POLL_SEC = 0.08      # 見せたくないウィンドウを探す間隔(短いほど露出を減らせるが、開いた直後の数フレームは取り込まれ得る)
 BLACKOUT_CLEAR_SEC = 2.0      # 見せたくないウィンドウが、見えなくなってから、映像を戻すまで(一瞬の切り替えで、点滅しない)
 # 見せたくないウィンドウの、ひな形(「加える」で、まとめて、登録できる)。プログラム名は、公開されている、よく使われるものの、実行ファイル名
@@ -134,8 +137,9 @@ BLACKOUT_PRESETS = [
 LEVELER = "dynaudnorm=f=60:g=3:p=0.8:m=15:s=5:t=0.003"      # t: ピークが -50 dB より小さい部分(雑音・無音)は、持ち上げない(実測: -40 dB だと、小さい区間まで、持ち上がらなくなる)
 TUNNEL_TIMEOUT_SEC = 80
 MAX_TUNNEL_RESTARTS = 8
+TUNNEL_SLOW_RETRY_SEC = 300      # M17: 再接続の上限に達したあとも、この間隔で、ゆっくり試し続ける(夜間の無人配信でも回復する)
 LYRIC_STYLES = ("standard", "large", "karaoke", "side")
-MUSIC_SOURCES = ("auto", "spotify")
+MUSIC_SOURCES = ("auto", "any", "spotify")   # auto: 音楽アプリだけ / any: ブラウザなども(明示的に選んだときだけ) / spotify
 RTSP_TUNNEL_TIMEOUT_SEC = 45     # Pinggy: 接続して、リンクを受け取り、外から届くと確かめるまで
 RTSP_STABLE_SEC = 30              # Pinggy: 公開してから、これより短く切れたものは、「安定していない」(失敗に数える)
 OWN_WINDOW_TITLES = ("VRChat 画面配信",)      # このアプリ自身の窓は、追いかけない
@@ -244,14 +248,15 @@ class Settings:
     monitor_index: int = 0       # ddagrab の output_idx
     window_hwnd: int = 0         # source == window のとき
     window_title: str = ""       # 表示・ログ用
-    preset: str = "recommended"  # recommended | compat | quality | custom
+    # S5: 既定は compat(720p)。1080p の組み合わせは、実機の VRChat(AVPro)で映らなかった例があり、確認が済むまで既定にしない(docs/12)
+    preset: str = "compat"  # recommended | compat | quality | custom
     height: int = 1080           # 出力の高さ上限。0 = 元サイズ  (custom のとき有効)
     fps: int = 30                # (custom のとき有効)
     bitrate_kbps: int = 4000     # (custom のとき有効)
     segment: float = 0.5         # HLS のセグメント秒数(custom のとき有効)
     profile: str = "high"        # H.264 プロファイル(custom のとき有効)
     audio_device: str = AUTO_AUDIO  # "" = 音声なし / AUTO_AUDIO / "loopback:名前" / DirectShow 名
-    encoder: str = "auto"        # auto | h264_nvenc | h264_amf | h264_qsv | libx264
+    encoder: str = "auto"        # auto | h264_nvenc | h264_amf | h264_qsv | libx264 | h264_mf
     lyrics: bool = True          # 音楽モード: 歌詞を映像に出す(曲名・アーティスト・曲の長さを lrclib.net に送って検索する)
     mix: dict = field(default_factory=dict)   # アプリごとの音量: {"実行ファイル名(小文字)": {"vol": 0〜150, "mute": 真偽}}
     audio_delay_ms: int = 0      # 音を映像より遅らせる(ミリ秒)。映像が遅れて見えるときの、音のずれ補正(OBS の「同期オフセット」)
@@ -281,11 +286,11 @@ class Settings:
     pip_size: int = 25           # 同じく、大きさ(枠の幅に対する、%)
     blackout: bool = False       # 見せたくないウィンドウ(下のルール)が、画面に出たら、自動で、映像を隠す(閉じたら、自動で戻る)
     blackout_rules: list = field(default_factory=list)   # 見せたくないウィンドウ(プログラム・タイトルの一部)
-    live_switch: bool = False    # 「画面」で始めても、配信中に、ウィンドウへ切り替えられるようにする(取り込みを、ウィンドウ配信と同じ中継にする。負荷が、少し増える)
+    live_switch: bool = True     # 既定でオン: 「画面」配信でも「映像を隠す」・自動ブラックアウトを使えるように。「画面」で始めても、配信中に、ウィンドウへ切り替えられるようにする(取り込みを、ウィンドウ配信と同じ中継にする。負荷が、少し増える)
     window_follow: bool = True   # ウィンドウ配信: 閉じて開き直した・別のウィンドウに切り替わったとき、自動で追いかける(follow.py)
     window_rules: list = field(default_factory=list)   # 追いかけるウィンドウ(優先順)。空なら、選んだウィンドウと、同じ種類のウィンドウ
     rtsp_tunnel: bool = False    # Pinggy(無料)で、RTSP(低遅延)も外部公開する。60 分ごとにリンクが変わる(pinggy.py)
-    music_source: str = "auto"   # 音楽モードの取得元: auto(再生中の任意アプリ: Spotify/YouTube Music/Apple Music等) | spotify(Spotify固定)
+    music_source: str = "auto"   # 音楽モードの取得元: auto(音楽アプリだけ: Spotify/Apple Music等) | any(ブラウザも: YouTube Music等) | spotify(Spotify固定)
     music_blur_bg: bool = True   # 音楽モード: ジャケットをぼかした背景を表示する
     music_visualizer: bool = True  # 音楽モード: 音に合わせたリアルタイム波形ビジュアライザーを重ねる
     music_progress: bool = True  # 音楽モード: 再生バーと経過時間/曲の長さを表示する
@@ -294,7 +299,8 @@ class Settings:
     music_transition: bool = True   # 音楽モード: 曲切替時にクロスフェード・スライドイン・NEXT 表示を行う
     lyric_style: str = "standard"  # 歌詞のデザイン: standard(標準) | large(大文字) | karaoke(カラオケ風ハイライト) | side(横並びワイド)
     show_cursor: bool = True     # 画面・ウィンドウ配信にマウスカーソルを映す(False で隠す)
-    adaptive_bitrate: bool = True  # 回線やエンコードが混雑したとき、自動でビットレートを下げて安定化する
+    # S4: 既定はオフ。判定に使うのは ffmpeg の進み(PC の負荷)だけで、回線の混雑には反応しない。下げるときに配信を数秒止めて立て直す
+    adaptive_bitrate: bool = False  # PC の負荷で映像の出力が遅れ続けたとき、自動でビットレートを下げる
     notify_sound: bool = True    # 回線復帰やリンク変更・ワールド移動を音で知らせる
 
     @classmethod
@@ -342,8 +348,8 @@ class Settings:
         if s.source not in ("monitor", "window", "music", "phone", "test"):
             s.source = "monitor"
         if s.preset not in (*PRESETS, "custom"):
-            s.preset = "recommended"
-        if s.encoder not in ("auto", "h264_nvenc", "h264_amf", "h264_qsv", "libx264"):
+            s.preset = "compat"
+        if s.encoder not in ("auto", "h264_nvenc", "h264_amf", "h264_qsv", "libx264", "h264_mf"):
             s.encoder = "auto"
         if s.profile not in ("baseline", "main", "high"):
             s.profile = "high"
@@ -481,7 +487,8 @@ class _Job:
             h = k32.CreateJobObjectW(None, None)
             info = EXT()
             info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info))
+            if not h or not k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(f"Job Object を設定できません(エラー {k32.GetLastError()})")
             self.handle = h
             self._k32 = k32
         except Exception:
@@ -491,9 +498,14 @@ class _Job:
     def add(self, proc: subprocess.Popen) -> None:
         if self.handle:
             try:
-                self._k32.AssignProcessToJobObject(self.handle, int(proc._handle))  # type: ignore[attr-defined]
-            except Exception:
-                pass
+                ok = self._k32.AssignProcessToJobObject(self.handle, int(proc._handle))  # type: ignore[attr-defined]
+                err = 0 if ok else self._k32.GetLastError()
+            except Exception as e:  # noqa: BLE001
+                ok, err = False, e
+            if not ok:
+                # 黙って続けると、アプリが落ちたときに、ffmpeg などが残って、配信が止まらないことがある
+                log.warning("子プロセスを Job Object に登録できません(pid %s, %s)。アプリが異常終了すると、残るおそれがあります",
+                            getattr(proc, "pid", "?"), err)
 
 
 _JOB = _Job()
@@ -513,8 +525,27 @@ def get_updater() -> updater.Updater:
     return _UPDATER
 
 
+_ADMIN: Optional[bool] = None
+
+
+def running_as_admin() -> bool:
+    """管理者として(昇格して)動いているか。"""
+    global _ADMIN
+    if _ADMIN is None:
+        try:
+            _ADMIN = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except (AttributeError, OSError):
+            _ADMIN = False
+        if _ADMIN:
+            log.warning("管理者として起動しています。更新で入れた部品は使わず、同梱版だけを使います(管理者でなくても動きます)")
+    return _ADMIN
+
+
 def component_exe(name: str) -> Path:
-    """部品(mediamtx / cloudflared / ffmpeg)の実行ファイル。更新で入れた(動作確認済みの)版があれば、それ。なければ、同梱版。"""
+    """部品(mediamtx / cloudflared / ffmpeg)の実行ファイル。更新で入れた(動作確認済みの)版があれば、それ。なければ、同梱版。
+    M6: 管理者として動いているときは、同梱版だけ。更新版はユーザーのフォルダにあり、昇格していないプログラムでも差し替えられるため。"""
+    if running_as_admin():
+        return BIN / f"{name}.exe"
     try:
         return get_updater().path_of(name)
     except Exception:  # noqa: BLE001
@@ -742,7 +773,11 @@ def window_exists(hwnd: int) -> bool:
         return False
 
 
-_ENCODER_ORDER = ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"]
+# S6: h264_mf(Windows 標準の Media Foundation)は、GPU のエンコーダが無い・使えない PC の最後の手段。
+# 同梱の LGPL 版 ffmpeg に入っている(libx264 は入っていない。利用者が GPL 版の ffmpeg を置いたときだけ使われる)
+YUV709_CONV = "out_color_matrix=bt709:out_range=tv"          # M14: RGB(や BT.601 の yuv)から、BT.709 の yuv へ
+YUV709_TAG = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"   # 出力に、BT.709 の目印を付ける
+_ENCODER_ORDER = ["h264_nvenc", "h264_amf", "h264_qsv", "libx264", "h264_mf"]
 _encoder_cache: dict[str, list[str]] = {}
 
 
@@ -832,7 +867,7 @@ def app_audio_supported() -> bool:
 
 
 # 「アプリの音だけ」の候補に出さない(音を出さない、または、アプリそのものではない)プロセス
-NOT_AUDIO_APPS = {"explorer.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe", "textinputhost.exe",
+NOT_AUDIO_APPS = {"vrchat.exe", "explorer.exe","applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe", "textinputhost.exe",
                   "startmenuexperiencehost.exe", "lockapp.exe", "systemsettings.exe", "vrchatscreenshare.exe", "taskmgr.exe",
                   "widgets.exe", "searchapp.exe", "dwm.exe", "msedgewebview2.exe", "proccap.exe"}
 
@@ -883,6 +918,25 @@ def _process_exe(pid: int) -> str:
     return process_exe_map().get(pid, "")
 
 
+def clean_stale_run_dirs(root: Optional[Path] = None) -> int:
+    """前回の異常終了で残った一時フォルダ(run-<pid>)を消す。リプレイの映像・曲名・配信パスワード入りの設定を、残さない。
+    動いているプロセスのフォルダ(別に起動したこのアプリ)は、消さない。消した数を返す。"""
+    alive = process_exe_map(max_age=0)
+    if not alive:                                               # 一覧を取れないときは、動いているものを消しかねないので、何もしない
+        return 0
+    n = 0
+    for d in (root or paths.runtime_dir()).glob("run-*"):
+        try:
+            pid = int(d.name[4:])
+        except ValueError:
+            continue
+        if pid == os.getpid() or pid in alive or not d.is_dir():
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        n += 1
+    return n
+
+
 # 不正対策ソフトで守られている、主なゲーム。これらのウィンドウには、再描画の要求や、PrintWindow(ウィンドウへのメッセージ)を送らない。
 # (画面の取り込み自体は、Windows 標準の機能で、ゲームには触れない)
 ANTICHEAT_PROTECTED = {"vrchat.exe", "league of legends.exe", "leagueclient.exe", "leagueclientux.exe", "valorant.exe",
@@ -890,6 +944,39 @@ ANTICHEAT_PROTECTED = {"vrchat.exe", "league of legends.exe", "leagueclient.exe"
                        "r5apex.exe", "apexlegends.exe", "eldenring.exe", "cs2.exe", "csgo.exe", "overwatch.exe", "destiny2.exe",
                        "pubg.exe", "tslgame.exe", "rainbowsix.exe", "rainbowsix_vulkan.exe", "dayz_x64.exe", "rustclient.exe",
                        "easyanticheat.exe", "beservice.exe", "vgc.exe", "vgtray.exe"}
+
+
+def _covers_monitor(hwnd: int) -> bool:
+    """窓が、モニター全体を覆っているか(全画面・ボーダーレス全画面のゲームに多い)。分からなければ False。"""
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+        user32.MonitorFromWindow.restype = wt.HANDLE
+        user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        r = wt.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return False
+        mon = user32.MonitorFromWindow(hwnd, 0)                 # MONITOR_DEFAULTTONULL
+        if not mon:
+            return False
+        mi = _MonitorInfo()
+        mi.cbSize = ctypes.sizeof(_MonitorInfo)
+        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return False
+        m = mi.rcMonitor
+        return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def window_is_sensitive(hwnd: int) -> bool:
+    """再描画の要求・窓の大きさの変更・PrintWindow を、送らない窓か。
+    M8・L1: 一覧のゲームに加えて、持ち主の exe 名が分からない窓(安全側に倒す)と、モニター全体を覆う窓(一覧にない全画面のゲーム)も守る。"""
+    exe = window_process(hwnd)[1].lower()
+    return not exe or exe in ANTICHEAT_PROTECTED or _covers_monitor(hwnd)
 
 
 def window_process(hwnd: int) -> tuple[int, str]:
@@ -1015,6 +1102,7 @@ class LoopbackFeeder:
         self.beat = music_overlay.BeatAnalyzer(rate=self.rate)
         self.sample_bytes = 2             # 1 サンプルのバイト数(16bit = 2。ミキサー等の 32bit = 4)
         self.close_out = True             # 止めるとき、ffmpeg への出力を閉じる(取り込む音を切り替えるときは、閉じない)
+        self.gate: Optional[Callable[[], bool]] = None   # True を返す間は、無音を送る(映像を隠している間に、音が漏れないように)
         self._buf = bytearray()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -1028,7 +1116,7 @@ class LoopbackFeeder:
 
         def cb(data, frames, ti, st):
             frame_sz = max(1, self.ch * self.sample_bytes)
-            max_buf = self.rate * frame_sz * 2
+            max_buf = int(self.rate * frame_sz * AUDIO_BACKLOG_SEC)
             with self._lock:
                 self._buf += data
                 if len(self._buf) > max_buf:
@@ -1070,7 +1158,8 @@ class LoopbackFeeder:
                 now = time.monotonic()
                 if data:
                     last_rx = now
-                    self.out.write(data)
+                    gate = self.gate
+                    self.out.write(bytes(len(data)) if gate is not None and gate() else data)
                     written += len(data)
                     self.beat.feed(data, self.sample_bytes, self.ch, HEADROOM if self.sample_bytes == 4 else 1.0, now=now)
                     lv = self._db(data)
@@ -1165,15 +1254,18 @@ def to_db(x: float) -> Optional[float]:
     return 20 * math.log10(x) if x > 0 else None
 
 
-def make_feeder(info: dict, out) -> LoopbackFeeder:
-    """取り込む音の種類(info の内容)に合った、供給元を作る。"""
+def make_feeder(info: dict, out, gate: Optional[Callable[[], bool]] = None) -> LoopbackFeeder:
+    """取り込む音の種類(info の内容)に合った、供給元を作る。gate が True を返す間は、無音を送る。"""
     if info.get("mix"):
-        return MixFeeder(info, out)
-    if info.get("silence"):
-        return SilenceFeeder(info, out)
-    if "app" in info:
-        return ProcessFeeder(info, out)
-    return LoopbackFeeder(info, out)
+        f: LoopbackFeeder = MixFeeder(info, out)
+    elif info.get("silence"):
+        f = SilenceFeeder(info, out)
+    elif "app" in info:
+        f = ProcessFeeder(info, out)
+    else:
+        f = LoopbackFeeder(info, out)
+    f.gate = gate
+    return f
 
 
 def pipe_format(info: Optional[dict]) -> Optional[tuple]:
@@ -1260,7 +1352,7 @@ class ProcessFeeder(LoopbackFeeder):
                 if n:
                     wide = s16_to_s32(data[:n])
                     frame_sz = max(1, self.ch * self.sample_bytes)
-                    max_buf = self.rate * frame_sz * 2
+                    max_buf = int(self.rate * frame_sz * AUDIO_BACKLOG_SEC)
                     with self._lock:
                         self._buf += wide
                         if len(self._buf) > max_buf:
@@ -1539,7 +1631,7 @@ class WindowCapture:
         self.stderr_tail: deque[str] = deque(maxlen=10)
         self.restarts = 0
         # 不正対策ソフトで守られているゲームのウィンドウには、再描画の要求も、PrintWindow も、送らない(取り込みは、Windows 標準の機能だけ)
-        self.protected = window_process(hwnd)[1].lower() in ANTICHEAT_PROTECTED if hwnd else False
+        self.protected = window_is_sensitive(hwnd) if hwnd else False
 
     monitor = -1                                      # 0 以上なら、ウィンドウでなく、この画面を映す(ddagrab)
     show_cursor = True                                # 主映像にマウスカーソルを含めるか
@@ -1674,7 +1766,7 @@ class WindowCapture:
                 if cw < 16 or ch < 16:
                     raise RuntimeError("そのウィンドウは、最小化されているか、小さすぎます")
                 self.pip_hwnd, self.pip_camera, self.pip_dim = hwnd, "", (cw, ch)
-                self.pip_protected = window_process(hwnd)[1].lower() in ANTICHEAT_PROTECTED
+                self.pip_protected = window_is_sensitive(hwnd)
             else:
                 self.pip_hwnd, self.pip_camera, self.pip_dim, self.pip_protected = 0, "", (0, 0), False
             self.pip_corner, self.pip_scale = corner, scale
@@ -1902,7 +1994,7 @@ class WindowCapture:
             if hwnd == self.pip_hwnd:                     # 重ねていた窓を、主にした: 同じ窓を、2 回映さない(重ねる方を、外す)
                 self.pip_hwnd, self.pip_dim, self.pip_protected = 0, (0, 0), False
             self.in_w, self.in_h = cw, ch
-            self.protected = window_process(hwnd)[1].lower() in ANTICHEAT_PROTECTED
+            self.protected = window_is_sensitive(hwnd)
             try:
                 self._launch()
             except OSError as e:                          # ffmpeg を起動できなかった: 待機の画像に戻して、知らせる(中途半端な状態を、残さない)
@@ -2242,6 +2334,8 @@ class MixFeeder(LoopbackFeeder):
         self._src: dict[str, _MixSource] = {}
         self._src_lock = threading.Lock()
         self._threads: list[threading.Thread] = []
+        self._first_poll = True
+        self.late_muted: list[str] = []   # 配信の途中で音を出し始めたので、自動でミュートにしたアプリ(画面に知らせる)
 
     # -- 音量 --
     def set_gain(self, exe: str, vol: Optional[int] = None, mute: Optional[bool] = None) -> None:
@@ -2251,6 +2345,8 @@ class MixFeeder(LoopbackFeeder):
             cur_vol = max(0, min(int(vol), 150))
         if mute is not None:
             cur_mute = bool(mute)
+            if not cur_mute:
+                self.late_muted = [n for n in self.late_muted if n != display_name(exe)]
         self.gains[key] = (cur_vol, cur_mute)
 
     def gain_of(self, key: str) -> float:
@@ -2313,12 +2409,17 @@ class MixFeeder(LoopbackFeeder):
             with self._src_lock:
                 for a in apps:
                     if a["key"] not in self._src and not self._stop.is_set():
+                        if not self._first_poll and a["key"] not in self.gains:
+                            # 配信の途中で鳴り始めたアプリ(通知音・通話など)は、既定でミュート。ミキサーで外せる
+                            self.gains[a["key"]] = (100, True)
+                            self.late_muted = (self.late_muted + [display_name(a["exe"])])[-5:]
                         self._spawn(a["exe"])
                 for key, src in list(self._src.items()):
                     dead = src.proc is None or src.proc.poll() is not None
                     src.gone_since = 0.0 if key in wanted else (src.gone_since or now)
                     if dead or (src.gone_since and now - src.gone_since > 5.0):
                         self._drop(key)
+            self._first_poll = False
             self._stop.wait(1.5)
 
     def _read(self, src: _MixSource, p: subprocess.Popen) -> None:
@@ -2595,10 +2696,10 @@ def build_music_filter(has_audio: bool, fontfile: str, title_file: str, artist_f
             parts.append(f"[avis]showwaves=s=760x56:mode=cline:rate={max(10, int(fps))}:colors=0xffffff@0.55:scale=sqrt,format=rgba[wave]")
             parts.append(f"{bg_in}[cover]overlay={cov_x}:{cov_y}:format=rgb[bg1]")
             parts.append(f"[bg1][{overlay_index}:v]overlay=0:0:format=rgb[bg2]")
-            parts.append("[bg2][wave]overlay=(W-w)/2:654:shortest=0,format=yuv420p[v]")
+            parts.append("[bg2][wave]overlay=(W-w)/2:654:shortest=0,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]")
             return ";".join(parts)
         parts.append(f"{bg_in}[cover]overlay={cov_x}:{cov_y}:format=rgb[bg1]")
-        parts.append(f"[bg1][{overlay_index}:v]overlay=0:0:format=rgb,format=yuv420p[v]")
+        parts.append(f"[bg1][{overlay_index}:v]overlay=0:0:format=rgb,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]")
         if has_audio:
             parts.append(f"[1:a]{audio_filter}[a]")
         return ";".join(parts)
@@ -2666,11 +2767,11 @@ def build_music_filter(has_audio: bool, fontfile: str, title_file: str, artist_f
         parts.append(f"[avis]showwaves=s=760x56:mode=cline:rate={max(10, int(fps))}:colors=0xffffff@0.55:scale=sqrt,format=rgba[wave]")
         parts.append(f"{bg_in}{text},format=rgba[bg0]")
         parts.append(f"[bg0][cover]overlay={cov_x}:{cov_y}:format=rgb[bg1]")
-        parts.append("[bg1][wave]overlay=(W-w)/2:654:shortest=0,format=yuv420p[v]")
+        parts.append("[bg1][wave]overlay=(W-w)/2:654:shortest=0,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]")
         return ";".join(parts)
 
     parts.append(f"{bg_in}{text},format=rgba[bg0]")
-    parts.append(f"[bg0][cover]overlay={cov_x}:{cov_y}:format=rgb,format=yuv420p[v]")
+    parts.append(f"[bg0][cover]overlay={cov_x}:{cov_y}:format=rgb,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]")
     if has_audio:
         parts.append(f"[1:a]{audio_filter}[a]")
     return ";".join(parts)
@@ -2700,14 +2801,30 @@ def normalize_cover(src: Path, dst: Path, ffmpeg: Optional[str]) -> bool:
     どの曲のジャケットでも、同じ大きさ・同じ形式にそろえておけば、作り直しが起きない。"""
     if not ffmpeg or not src.exists():
         return False
+    # M7: ジャケットは、ほかのアプリが SMTC に載せた任意のバイト列。待機画像と同じく、大きさと先頭のバイトを確かめ、
+    # 形式を決め打ちして標準入力で渡す(ファイル名を渡すと、ffmpeg が再生リストなどとして外部の URL を取りに行き得る)
+    try:
+        if src.stat().st_size > idleimage.MAX_UPLOAD:
+            return False
+        data = src.read_bytes()
+    except OSError:
+        return False
+    kind = idleimage.sniff(data[:16])
+    if kind is None:
+        return False
     vf = (f"scale={COVER_SIZE}:{COVER_SIZE}:force_original_aspect_ratio=decrease,"
           f"pad={COVER_SIZE}:{COVER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x2c2c2e,format=rgba")
     try:
-        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(src), "-vf", vf, "-frames:v", "1", "-update", "1",
-                            "-f", "image2", "-c:v", "png", str(dst)], capture_output=True, timeout=15, creationflags=CREATE_NO_WINDOW)
+        r = idleimage._ffmpeg(ffmpeg, idleimage.DECODERS[kind], data, ["-vf", vf], ["-f", "image2pipe", "-c:v", "png"], timeout=15)
     except (OSError, subprocess.SubprocessError):
         return False
-    return r.returncode == 0 and dst.exists() and dst.stat().st_size > 0
+    if r.returncode != 0 or idleimage.png_size_of(r.stdout[:24]) is None:
+        return False
+    try:
+        dst.write_bytes(r.stdout)
+    except OSError:
+        return False
+    return True
 
 
 class MediaWatcher:
@@ -2735,7 +2852,7 @@ class MediaWatcher:
                 [str(ps) if ps.exists() else "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                  "-File", str(script), "-OutDir", str(self.out_dir), "-Prefer", self.prefer],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+                text=True, encoding="utf-8", errors="replace", creationflags=spawn_flags())   # 低優先度の設定も効かせる
         except OSError:
             log.exception("メディア情報の監視を開始できません")
             return False
@@ -2934,7 +3051,7 @@ class LyricsFeed:
         self._log_result(title)
 
     def _log_result(self, title: str) -> None:
-        log.info("歌詞: %s (%s)", title, self.status)
+        log.debug("歌詞: %s (%s)", title, self.status)          # 曲名は個人の情報: 通常のログには残さない
 
 
 _SPOTIFY_IDLE_TITLES = {"spotify", "spotify free", "spotify premium", "spotify - web player", "",
@@ -3093,6 +3210,10 @@ def _encoder_args(enc: str, bitrate: int, buf_sec: float, profile: str) -> list[
                 "-forced_idr", "1", *vbr]
     if enc == "h264_qsv":
         return ["-c:v", enc, "-preset", "veryfast", "-look_ahead", "0", "-bf", "0", "-forced_idr", "1", *cbr]
+    if enc == "h264_mf":
+        # -profile:v は名前を受け付けない(数値のみ)ので付けない。Constrained Baseline になる(AVPro で再生できる)。
+        # キーフレームは -force_key_frames の指定どおりに出る(実測: 4 秒で 4 枚)
+        return ["-c:v", enc, "-rate_control", "cbr", "-scenario", "live_streaming", "-b:v", f"{bitrate}k"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", *cbr]
 
 
@@ -3193,7 +3314,7 @@ def build_ffmpeg_args(ffmpeg: str, s: Settings, encoder: str, ports: Ports,
         if has_audio:
             a += ["-map", "[a]"]
     elif music_live:
-        a += ["-vf", "format=yuv420p", "-map", "0:v"]
+        a += ["-vf", f"scale={YUV709_CONV},format=yuv420p,{YUV709_TAG}", "-map", "0:v"]
         if has_audio:
             a += ["-map", "1:a"]
     elif s.height > 0:
@@ -3202,7 +3323,9 @@ def build_ffmpeg_args(ffmpeg: str, s: Settings, encoder: str, ports: Ports,
         scale = "scale=w='trunc(iw/2)*2':h='trunc(ih/2)*2'"
     if s.source != "music":
         # 縮小は bicubic。fast_bilinear より、同じ処理時間で SSIM が +0.004、PSNR が +1dB(実機の画面で比較)。
-        a += ["-vf", f"{pre}{scale}:flags=bicubic,format=yuv420p{fx_filter(s)}"]
+        # M14: 色の変換を BT.709 に揃え、目印も付ける(既定の BT.601 のままだと、HD を BT.709 とみなす再生側で、色がずれる)。
+        # 中継(ウィンドウ・スマホ)から届く yuv420p は BT.601 なので、ここで BT.709 に変換し直す(実測で確認)
+        a += ["-vf", f"{pre}{scale}:flags=bicubic:{YUV709_CONV},format=yuv420p,{YUV709_TAG}{fx_filter(s)}"]
         a += ["-map", "0:v"]
         if has_audio:
             a += ["-map", "1:a"]
@@ -3243,7 +3366,7 @@ def explain_ffmpeg_failure(lines: list[str], s: Settings) -> str:
         return "グラフィックスの初期化に失敗しました。GPU のドライバーを更新するか、PC を再起動してください。"
     if "nvenc" in text or "openencodesession" in text or "no capable devices" in text or "amf" in text or "qsv" in text:
         return ("映像のエンコードを開始できません(GPU のエンコーダを使えません)。"
-                "他のアプリが使用中かもしれません。「設定」の「映像」で、エンコーダを libx264 にしてください。")
+                "他のアプリが使用中かもしれません。「設定」の「映像」で、エンコーダを h264_mf(Windows 標準)にしてください。")
     if "dshow" in text or ("audio" in text and "could not" in text):
         return "選んだ音声デバイスを開けません。「設定」の「音声」で、取り込む音を「自動」か「なし」にしてください。"
     if "connection refused" in text or "rtsp" in text or "rtmp" in text:
@@ -3252,11 +3375,77 @@ def explain_ffmpeg_failure(lines: list[str], s: Settings) -> str:
     return "配信を開始できませんでした。" + (" 詳細: " + " / ".join(last) if last else "")
 
 
+def classify_tunnel_failure(lines: list[str], probe_err: str = "") -> tuple[str, str]:
+    """S9: 外部公開(cloudflared)の失敗を、原因の種類に分けて、利用者が次にできることを返す。(種類, 文)"""
+    text = ("\n".join(lines[-20:]) + "\n" + (probe_err or "")).lower()
+    lan = "この PC と同じ LAN では引き続き視聴できます。"
+    if "429" in text or "too many requests" in text or "rate limit" in text:
+        return "rate_limited", ("Cloudflare の一時的な利用制限(429)で、外部公開のリンクを作れません。"
+                                "数分から 1 時間ほどおいて、自動の再接続を待つか、配信を始め直してください。" + lan)
+    if "no such host" in text or "nxdomain" in text or "lookup" in text or "getaddrinfo" in text or "name resolution" in text:
+        return "dns", ("名前の解決(DNS)に失敗して、外部公開に接続できません。インターネットにつながっているか、"
+                       "DNS の設定・セキュリティソフトを確認してください。" + lan)
+    if "context deadline exceeded" in text or "timeout" in text or "timed out" in text or "i/o timeout" in text:
+        return "timeout", ("外部公開の接続が時間切れになりました。回線が混んでいるか、会社・学校・公共の回線が外への接続を"
+                           "止めている可能性があります。" + lan)
+    if "connection refused" in text or "dial tcp" in text or "connectex" in text or "unreachable" in text:
+        return "blocked", ("Cloudflare に接続できません。セキュリティソフトやファイアウォールが cloudflared を止めていないか、"
+                           "確認してください。" + lan)
+    return "unknown", "外部公開に接続できません。インターネット接続を確認してください。" + lan
+
+
 class QuietHTTPServer(ThreadingHTTPServer):
     """相手が先に接続を切った(視聴者が閉じた等)ときの例外を、画面に出さず握りつぶす。"""
 
     daemon_threads = True
     request_queue_size = 128      # 既定は 5。視聴者が同時に接続すると、あふれて、接続が切られる(実測: 8 人 + 2 で、再接続が発生)
+    # S8: 接続の数の上限。トンネル経由の視聴者は、すべて 127.0.0.1(cloudflared)から来るので、
+    # 1 台あたりの上限は、LAN などの外の端末だけにかける(LAN の 1 台が数千の接続を張って、配信を止めるのを防ぐ)
+    max_connections = 256
+    max_per_remote = 32
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._conn_lock = threading.Lock()
+        self._conn_total = 0
+        self._conn_by_ip: dict[str, int] = {}
+        super().__init__(*args, **kwargs)
+
+    def _conn_take(self, ip: str) -> bool:
+        local = ip in ("127.0.0.1", "::1")
+        with self._conn_lock:
+            if self._conn_total >= self.max_connections or (not local and self._conn_by_ip.get(ip, 0) >= self.max_per_remote):
+                return False
+            self._conn_total += 1
+            if not local:
+                self._conn_by_ip[ip] = self._conn_by_ip.get(ip, 0) + 1
+            return True
+
+    def _conn_give(self, ip: str) -> None:
+        with self._conn_lock:
+            self._conn_total = max(0, self._conn_total - 1)
+            n = self._conn_by_ip.get(ip, 0) - 1
+            if n > 0:
+                self._conn_by_ip[ip] = n
+            else:
+                self._conn_by_ip.pop(ip, None)
+
+    def process_request(self, request, client_address) -> None:
+        ip = str(client_address[0]) if client_address else ""
+        if not self._conn_take(ip):
+            log.debug("接続が多すぎるため、切りました(%s)", ip)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_give(ip)
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_give(str(client_address[0]) if client_address else "")
 
     def handle_error(self, request, client_address) -> None:  # noqa: D401
         exc = sys.exc_info()[1]
@@ -3347,6 +3536,9 @@ class HlsProxy:
         self._phone_lock = threading.Lock()
         self._cookie = ""
         self._lock = threading.Lock()
+        # S8: 同じ区間(セグメント)を視聴者の数だけ配信サーバーから取り直さない(上りは視聴者数ぶん要るが、処理と遅れを減らす)
+        self._cache: dict[str, tuple[float, int, str, list[tuple[str, str]], bytes]] = {}
+        self._cache_lock = threading.Lock()
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -3573,6 +3765,10 @@ class HlsProxy:
         base = path.split("?")[0]
         if base.endswith("index.m3u8"):
             path = base + "?cookieCheck=1"
+        hit = self._cache_get(path)
+        if hit is not None:
+            self._reply(h, hit[0], hit[3], hit[1], hit[2], head)
+            return
         for _ in range(2):
             cookie = self._cookie or self._new_session()
             try:
@@ -3583,15 +3779,17 @@ class HlsProxy:
                 status, ctype = r.status, r.getheader("Content-Type", "application/octet-stream")
                 cache = r.getheader("Cache-Control")
                 c.close()
-            except OSError as e:
-                log.warning("HLS 中継: 配信サーバーへの接続に失敗(%s): %s", path.split("?")[0], e)
+            except (OSError, ValueError) as e:               # ValueError: 非 ASCII のパスなど([2-9])
+                log.warning("HLS 中継: 配信サーバーへの接続に失敗(%s): %s", path.split("?")[0][:80], e.__class__.__name__)
                 self._reply(h, 502, b"upstream error", head=head)
                 return
             if status in (401, 302):  # セッション切れ → 取り直して 1 回だけ再試行
                 self._cookie = ""
+                self._cache_clear()
                 continue
             if status == 404:
                 self._cookie = ""     # muxer 再作成後に古いセッション Cookie が残らないようにする
+                self._cache_clear()   # 作り直した配信で、同じ名前の区間が別の中身になり得る
             extra = [("Cache-Control", cache)] if cache else [("Cache-Control", "no-cache")]
             if self.keep_segments and status == 200 and "mpegurl" in ctype.lower() and body.startswith(b"#EXTM3U"):
                 try:
@@ -3601,9 +3799,38 @@ class HlsProxy:
                         body = trim_playlist(body.decode("utf-8"), self.keep_segments).encode("utf-8")
                 except (UnicodeDecodeError, ValueError):
                     pass                                   # 書き換えられなければ、元のまま
+            if status == 200:
+                self._cache_put(path, status, ctype, extra, body)
             self._reply(h, status, body, ctype, extra, head)
             return
         self._reply(h, 502, b"session error", head=head)
+
+    CACHE_PLAYLIST_SEC = 0.3     # 再生リストは、すぐ変わる。同じ瞬間の要求だけをまとめる
+    CACHE_SEGMENT_SEC = 4.0      # 区間は、名前ごとに中身が変わらない(配信の作り直しに備えて、短めに)
+    CACHE_MAX = 40
+
+    def _cache_clear(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+
+    def _cache_get(self, key: str) -> Optional[tuple[int, str, list[tuple[str, str]], bytes]]:
+        now = time.monotonic()
+        with self._cache_lock:
+            e = self._cache.get(key)
+            if e is None or e[0] < now:
+                return None
+            return e[1], e[2], e[3], e[4]
+
+    def _cache_put(self, key: str, status: int, ctype: str, extra: list[tuple[str, str]], body: bytes) -> None:
+        playlist = "mpegurl" in ctype.lower() or key.split("?")[0].endswith(".m3u8")
+        now = time.monotonic()
+        with self._cache_lock:
+            self._cache[key] = (now + (self.CACHE_PLAYLIST_SEC if playlist else self.CACHE_SEGMENT_SEC), status, ctype, extra, body)
+            if len(self._cache) > self.CACHE_MAX:
+                for k in [k for k, v in self._cache.items() if v[0] < now]:
+                    del self._cache[k]
+                while len(self._cache) > self.CACHE_MAX:
+                    del self._cache[min(self._cache, key=lambda k: self._cache[k][0])]
 
 
 # --------------------------------------------------------------------------
@@ -3662,6 +3889,8 @@ class Streamer:
         self._proxy: Optional[HlsProxy] = None
         self._feeder: Optional[LoopbackFeeder] = None
         self._lock = threading.RLock()
+        # M26: settings の「読む → replace → 代入」をまとめて守る。中で、ほかのロックを取らない(順序の問題を作らない)
+        self._settings_lock = threading.Lock()
         self._tls = threading.local()      # 各開始スレッドが自分の世代番号を持ち、キャンセル後の再開始と競合しないようにする
         self._cancel = False
         self._gen = 0                      # 配信のたびに増える世代番号(古い監視スレッドを止める)
@@ -3678,6 +3907,13 @@ class Streamer:
         self.audio_device = ""
         self.tail: deque[str] = deque(maxlen=40)
         self._out_samples: deque[tuple[float, float]] = deque(maxlen=60)   # (実時間, 出力済みの映像の長さ[秒])
+        self._cf_errors: deque[str] = deque(maxlen=20)   # cloudflared のエラーの行(失敗の原因を分ける)
+        self.tunnel_fail_kind = ""
+        self._exc_log_at: dict[str, float] = {}     # M12: 同じ例外のログは 60 秒に 1 回(原因のログを押し流さない)
+        self._blackout_fails = 0
+        self._audio_lost_at = -1e9
+        self._out_last_val = -1.0          # S3: 出力済みの長さが最後に増えた値と時刻(ffmpeg が生きたまま止まったのを見つける)
+        self._out_advanced_at = 0.0
         self._tunnel_restarts = 0
         self._tunnel_started = 0.0
         self._ffmpeg_ctx: Optional[tuple] = None      # 自動で再開するための、起動時の条件(ffmpeg, 設定, エンコーダ, 音声)
@@ -3706,6 +3942,7 @@ class Streamer:
         self._adaptive_bad_since = 0.0
         self._adaptive_good_since = 0.0
         self._adaptive_last_change = 0.0
+        self._adaptive_no_drop_until = 0.0    # S4: 元に戻したあと、しばらく下げない(下げる・戻すの繰り返しで、数分ごとに映像が切れないように)
         self._adaptive_busy = False
         self._tunnel_event_seq = 0
         self._tunnel_event_kind = ""       # reconnecting | recovered | failed
@@ -3826,7 +4063,9 @@ class Streamer:
             return {
                 "phase": self.phase,
                 "error": self.error,
-                "warnings": dict(self.warnings),
+                "warnings": ({**self.warnings, "mix_new": "配信の途中で音を出し始めたアプリをミュートにしました: " + "、".join(fd.late_muted)
+                              + "。流すときは、ミキサーでミュートを外してください。"}
+                             if isinstance(fd, MixFeeder) and fd.late_muted else dict(self.warnings)),
                 "urls": dict(self.urls),
                 "elapsed": int(time.time() - self.started_at) if self.phase == "live" and self.started_at else 0,
                 "fps": self.stats.get("fps", ""),
@@ -4058,7 +4297,7 @@ class Streamer:
         if dev == AUTO_AUDIO and s.source == "music" and app_audio_supported():
             # 音楽モードの「自動」: SMTC で再生中のプレイヤー(Spotify / YouTube Music(ブラウザ) / Apple Music 等)の音だけを取り込む
             exe = SPOTIFY_EXE
-            if s.music_source == "auto":
+            if s.music_source in ("auto", "any"):
                 self._music_audio_auto = True
                 info = self._media_watcher.latest() if self._media_watcher else None
                 cand = smtc_app_to_exe(str(info.get("app", ""))) if (info and info.get("found")) else ""
@@ -4085,7 +4324,11 @@ class Streamer:
                 self.audio_mode, self.audio_device = "app", app_label(exe)
                 self._log(f"音声: {self.audio_device}(ウィンドウのアプリ・pid {pid})")
                 return (replace(s, audio_device=APP_PREFIX + exe), {**S32_INFO, "app": exe, "pid": pid})
-            self._log(f"音声: このウィンドウのアプリ({exe or '不明'})の音だけを取り込めないため、PC 全体の音にします")
+            # PC 全体の音にすると、通話や通知音まで乗る。既定でミュートの一覧が効くミキサーにする
+            self._log(f"音声: このウィンドウのアプリ({exe or '不明'})の音だけを取り込めないため、アプリごとの音(ミキサー)にします")
+            self.warnings["audio"] = "このウィンドウのアプリの音だけを取り込めないため、アプリごとの音(ミキサー)にしました。通話アプリなどは、既定でミュートです。"
+            self.audio_mode, self.audio_device = "mix", "アプリごとの音(ミキサー)"
+            return (replace(s, audio_device=MIX_AUDIO), {**S32_INFO, "mix": True, "gains": dict(s.mix)})
         if dev.startswith(APP_PREFIX):
             if not app_audio_supported():
                 self.warnings["audio"] = "この Windows では、アプリ単位の音を取り込めません(Windows 10 2004 以降が必要)。PC 全体の音に切り替えます。"
@@ -4277,7 +4520,7 @@ class Streamer:
                         self._music_exe = new_exe.lower()
                         with self._audio_lock:
                             if self.settings is not None and self._music_audio_auto:
-                                self.settings = replace(self.settings, audio_device=AUTO_AUDIO)
+                                self._set_settings(audio_device=AUTO_AUDIO)
                     else:
                         self._music_retry_at = time.monotonic() + 5.0
             self.spotify_found = found
@@ -4297,7 +4540,8 @@ class Streamer:
                     last_text = shown
                     if title:
                         src_tag = f" [{self.music_app}]" if self.music_app else ""
-                        self._log(f"曲: {self.now_playing}{src_tag}")
+                        self._log(f"曲が変わりました{src_tag}")          # 曲名はログに残さない(画面の「再生中」には出る)
+                        log.debug("曲: %s", self.now_playing)
                 prog = ""
                 if (self.settings is None or self.settings.music_progress) and pos_val is not None and end_val > 1.0:
                     prog = format_music_progress(pos_val, end_val)
@@ -4355,11 +4599,13 @@ class Streamer:
         self._log(f"エンコーダ: {encoder}")
         log.info("ffmpeg: %s", scrub_secret(" ".join(f'"{x}"' if " " in x else x for x in args[1:]), self._pub_pass))
         self.tail.clear()
+        self._out_last_val = -1.0
+        self._out_advanced_at = time.time() + FFMPEG_STARTUP_GRACE_SEC     # 起動直後は、最初の出力まで待つ
         f = self._popen("ffmpeg", args, stdin_pipe=True)
         self._pump("ffmpeg", f.stdout, self._on_progress)
         self._pump("ffmpeg", f.stderr, lambda line: self._on_ffmpeg_line(line))
         if loop_info:
-            feeder = make_feeder(loop_info, f.stdin.buffer)
+            feeder = make_feeder(loop_info, f.stdin.buffer, gate=self._audio_hidden)
             feeder.start()
             self._track_owned(feeder.stop)
             self._feeder = feeder
@@ -4456,7 +4702,7 @@ class Streamer:
         self._wincap, self._follower = wc, fol
         if first:
             self._follow_info = {"title": first["title"], "exe": first["exe"], "waiting": False}
-            self._log(f"ウィンドウの取り込み(追従): {self._safe_title(first['title'])}({first['exe']}) {wc.in_w}×{wc.in_h} → 枠 {wc.w}×{wc.h}")
+            self._log(f"ウィンドウの取り込み(追従): {first['exe']} {wc.in_w}×{wc.in_h} → 枠 {wc.w}×{wc.h}")
         else:
             self._follow_info = {"title": "", "exe": "", "waiting": True}
             self.warnings["follow"] = FOLLOW_WAIT_MSG
@@ -4516,14 +4762,14 @@ class Streamer:
         try:
             wc.retarget(win["hwnd"])
         except (RuntimeError, OSError) as e:
-            log.warning("ウィンドウを切り替えられません(%s): %s", self._safe_title(win.get("title")), e)
+            log.warning("ウィンドウを切り替えられません(%s): %s", win.get("exe") or "?", e)
             self._blocked[win["hwnd"]] = time.monotonic() + 10      # 少しの間、候補から外す(小さすぎる・最小化など)
             return
         self._follow_info = {"title": win["title"], "exe": win["exe"], "waiting": False}
         self.warnings.pop("follow", None)
         if reset_restarts:
             self._cap_restarts = []
-        self._log(f"配信するウィンドウを切り替えました: {self._safe_title(win['title'])}({win['exe']})")
+        self._log(f"配信するウィンドウを切り替えました: {win['exe']}")
         self._follow_audio(win)
 
     def _probe_monitor(self, idx: int, fallback: tuple) -> tuple:
@@ -4882,7 +5128,7 @@ class Streamer:
             self._pip_title = self._safe_title(win["title"])
             self._sync_proxy_phone()
             self.warnings.pop("pip", None)
-            self._log(f"ピクチャ・イン・ピクチャを重ねました: {self._pip_title}({win['exe']})")
+            self._log(f"ピクチャ・イン・ピクチャを重ねました: {win['exe']}")
             return True, f"「{self._pip_title[:30]}」を、重ねました(音は、重ねた窓のものは、入りません)"
 
     @staticmethod
@@ -4938,7 +5184,7 @@ class Streamer:
                     try:
                         wc.retarget(target["hwnd"])
                     except (RuntimeError, OSError) as e:
-                        log.warning("自動の追従に戻せません(%s): %s", self._safe_title(target.get("title")), e)
+                        log.warning("自動の追従に戻せません(%s): %s", target.get("exe") or "?", e)
                         return False, str(e) if isinstance(e, RuntimeError) else "取り込みを始められませんでした"
                     if not self._verify_capturing(wc):
                         if not self._still_this_stream(wc, fol):
@@ -4971,13 +5217,13 @@ class Streamer:
                     if wc.hwnd != hwnd or self._live_monitor is not None:
                         wc.retarget(hwnd)
                 except (RuntimeError, OSError) as e:
-                    log.warning("ウィンドウを切り替えられません(%s): %s", self._safe_title(win.get("title")), e)
+                    log.warning("ウィンドウを切り替えられません(%s): %s", win.get("exe") or "?", e)
                     return False, str(e) if isinstance(e, RuntimeError) else "取り込みを始められませんでした"
                 if not self._verify_capturing(wc):
                     if not self._still_this_stream(wc, fol):
                         return False, "切り替えを、取りやめました(配信が止まったか、映像を隠しました)"
                     self._blocked[hwnd] = time.monotonic() + 10
-                    log.warning("ウィンドウの取り込みが、すぐに止まりました(%s)", self._safe_title(win.get("title")))
+                    log.warning("ウィンドウの取り込みが、すぐに止まりました(%s)", win.get("exe") or "?")
                     self._rollback_capture(wc, prev_hwnd, prev_monitor)
                     return False, "このウィンドウは、取り込めませんでした(管理者権限のアプリ等は、取り込めません)。元の映像に戻ります"
                 if not self._still_this_stream(wc, fol):
@@ -4989,7 +5235,7 @@ class Streamer:
                 self._resize_since = 0.0
                 self._follow_info = {"title": win["title"], "exe": win["exe"], "waiting": False}
                 self.warnings.pop("follow", None)
-                self._log(f"配信するウィンドウを、選び直しました: {self._safe_title(win['title'])}({win['exe']})")
+                self._log(f"配信するウィンドウを、選び直しました: {win['exe']}")
                 audio_win = win
                 result = (True, f"「{self._safe_title(win['title'])[:30]}」に切り替えました")
         if audio_win is not None:
@@ -5009,7 +5255,7 @@ class Streamer:
             wc.show_idle()
             self._follow_block_msg = "このウィンドウを取り込めません。別のウィンドウを開くか、「画面」を選んでください。"
             self.warnings["follow"] = self._follow_block_msg
-            self._log(f"ウィンドウを取り込めません({win['title']})。しばらく、候補から外します")
+            self._log(f"ウィンドウを取り込めません({win.get('exe') or '?'})。しばらく、候補から外します")
             return
         wc.restarts += 1
         self._follow_switch(wc, win, reset_restarts=False)         # 続けて止まる回数を数えるため、履歴は、消さない
@@ -5040,7 +5286,7 @@ class Streamer:
         ok, err = self.change_audio(APP_PREFIX + exe, _from_follow=True)
         with self._audio_lock:
             if self.settings is not None and self._follow_audio_auto:
-                self.settings = replace(self.settings, audio_device=AUTO_AUDIO)     # 「自動」のまま(次に替わったときも、追従する)
+                self._set_settings(audio_device=AUTO_AUDIO)                         # 「自動」のまま(次に替わったときも、追従する)
         if ok:
             self._follow_exe = exe
         else:
@@ -5225,7 +5471,7 @@ class Streamer:
             mw.start()
             self._track_owned(mw.stop)
             self._media_watcher = mw
-            if s.music_source == "auto":
+            if s.music_source in ("auto", "any"):
                 # SMTC が現在再生中のアプリ(YouTube Music / Apple Music 等)を初回通知するまで最大 0.5 秒だけ待つ
                 deadline = time.monotonic() + 0.5
                 while time.monotonic() < deadline and self._media_watcher.latest() is None:
@@ -5242,7 +5488,7 @@ class Streamer:
             if not candidates:
                 raise RuntimeError("この PC では映像のエンコーダを使えません。グラフィックスドライバーを最新にして、もう一度お試しください。")
         else:
-            candidates = [s.encoder] + (["libx264"] if s.encoder != "libx264" else [])
+            candidates = [s.encoder] + (["h264_mf"] if s.encoder != "h264_mf" else [])     # 手動で選んだものが使えないときの、最後の手段
         self._check_cancel()
 
         # 0) ウィンドウ / スマホ単体: WindowCapture で一定間隔フレームを中継する
@@ -5260,8 +5506,7 @@ class Streamer:
             self._log(f"スマホカメラ単体配信を準備中 ({wc.w}×{wc.h})")
         elif s.source == "monitor" and (s.live_switch or self._blackout_on):
             self._start_switchable_monitor(ffmpeg, s)             # 自動ブラックアウトにも、映像を差し替えられる中継が、要る
-        if self._blackout_on and s.source in ("monitor", "window") and self._wincap is None:
-            self.warnings["blackout"] = "この取り込み方式では、見せたくないウィンドウの自動ブラックアウトを、使えません。配信中は、ご自身で、ご注意ください。"
+        self._require_protected_capture(s)
         if self._wincap is not None:
             self.warnings.pop("blackout", None)
             self._blackout_tick()                                  # 最初のフレームを出す前に、見せたくないウィンドウが開いていないか、確かめる
@@ -5380,6 +5625,8 @@ class Streamer:
         「530(トンネル未接続)」を受け取り、プレイヤーが数回の再試行で諦めてしまう(実機で確認)。
         そのため、接続が確立し、外部から実際に取得できると確かめてから、リンクを公開する。"""
         log.info("[cloudflared] %s", line)
+        if " ERR " in line or "error" in line.lower():
+            self._cf_errors.append(line[-300:])                   # 失敗の原因の分類に使う(S9)
         m = TRYCLOUDFLARE_RE.search(line)
         if m and not self._tunnel_candidate:
             self._tunnel_base = m.group(0)
@@ -5425,8 +5672,7 @@ class Streamer:
 
     def set_world_watch(self, enabled: bool) -> tuple[bool, str]:
         """ワールド移動の見張りを、入り切りする(配信中でも)。"""
-        if self.settings is not None:
-            self.settings = replace(self.settings, world_watch=bool(enabled))
+        self._set_settings(world_watch=bool(enabled))
         if self.phase in ("starting", "live"):
             if enabled:
                 self._start_world_watch()
@@ -5469,8 +5715,7 @@ class Streamer:
         """配信用のプロセスの優先度を、通常 / 通常より低い、に切り替える(配信中でも)。次に起動するプロセスにも、引き継ぐ。"""
         global _LOW_PRIORITY
         _LOW_PRIORITY = bool(enabled)
-        if self.settings is not None:
-            self.settings = replace(self.settings, low_priority=bool(enabled))
+        self._set_settings(low_priority=bool(enabled))
         n = 0
         if self.phase in ("starting", "live"):
             for p in self._stream_procs():
@@ -5598,8 +5843,8 @@ class Streamer:
                 self._restart_tunnel()
                 return
             self.tunnel_state = "failed"
-            self.warnings["tunnel"] = ("外部公開に接続できません。インターネット接続を確認してください。"
-                                       "この PC と同じ LAN では引き続き視聴できます。")
+            self.tunnel_fail_kind, self.warnings["tunnel"] = classify_tunnel_failure(
+                list(self._cf_errors), getattr(self, "_last_probe_err", ""))
             self._emit_tunnel_event("failed")
 
     # -- ホットキー・画面のボタンからの操作(mute / hide / replay) --
@@ -5619,11 +5864,23 @@ class Streamer:
                 self._muted = False
             return ok, ("ミュートを解除しました" if ok else err)
 
+    def _require_protected_capture(self, s: Settings) -> None:
+        """自動ブラックアウトがオンなのに、映像を差し替えられない取り込み方式になったら、開始をやめる。"""
+        if self._blackout_on and s.source in ("monitor", "window") and self._wincap is None:
+            # 保護をオンにした人の画面を、保護なしで公開しない(fail-closed)
+            raise RuntimeError("見せたくないウィンドウの自動ブラックアウトを使える取り込み方式で始められませんでした。"
+                               "保護なしで配信しないよう、開始をやめました。別の画面・ウィンドウを選ぶか、"
+                               "「プライバシー」の自動ブラックアウトをオフにしてから始めてください。")
+
+    def _audio_hidden(self) -> bool:
+        """映像を隠している間(手動・自動ブラックアウト)は、音も無音にする。"""
+        return self._hidden
+
     def toggle_hide(self) -> tuple[bool, str]:
         """ウィンドウ配信の映像を、待機の画像(なければ黒)に、隠す/戻す。見せたくないものが映りそうなときの、緊急用。"""
         wc = self._wincap
         if self.phase != "live" or wc is None:
-            return False, "「隠す」は、ウィンドウ配信のときだけ使えます"
+            return False, "「隠す」は、ウィンドウ配信か、「配信中に切り替えられるようにする」をオンにした画面配信のときだけ使えます"
         if not self._hidden:
             return self._do_hide(wc)
         if self._blackout_on and self._blackout_hit_now(wc) is not None:       # 手動で隠している間に、見せたくないウィンドウが開いていても、同じ(戻した瞬間に、映ってしまう)
@@ -5712,8 +5969,7 @@ class Streamer:
         いまの取り込みが、映像を差し替えられない方式(従来の画面の取り込みなど)なら、効かない: False を返す(次の配信から、効く)。"""
         self._blackout_rules = list(rules)
         self._blackout_on = bool(enabled and rules)
-        if self.settings is not None:
-            self.settings = replace(self.settings, blackout=bool(enabled), blackout_rules=list(rules))
+        self._set_settings(blackout=bool(enabled), blackout_rules=list(rules))
         running = self.phase in ("starting", "live")
         usable = (self._wincap is not None or not running or self.phase == "starting"          # 準備中は、これから、取り込みが、作られる
                   or (self.settings is not None and self.settings.source not in ("monitor", "window")))
@@ -5783,7 +6039,7 @@ class Streamer:
                 rule = next((r for r in self._blackout_rules if follow.matches_loose(r, hit)), {})
                 self._blackout_label = self._rule_label(rule)
                 ok, _msg = self._do_hide(wc, auto=True)
-                self._log(f"見せたくないウィンドウ({self._blackout_label})が開いたので、映像を隠しました" if ok else "映像を隠せませんでした")
+                self._log("見せたくないウィンドウが開いたので、映像を隠しました" if ok else "映像を隠せませんでした")
         elif self._auto_hidden and not self._manual_hide and self._hidden and now - self._blackout_seen >= BLACKOUT_CLEAR_SEC:
             ok, _msg = self._do_unhide(wc)
             if ok:
@@ -5793,8 +6049,15 @@ class Streamer:
         while self._gen == gen and self.phase in ("starting", "live"):          # 配信の準備中も、見張る(最初の映像が出る前に、開かれても、間に合うように)
             try:
                 self._blackout_tick()
+                if self._blackout_fails:
+                    self._blackout_fails = 0
+                    self.warnings.pop("blackout_error", None)
             except Exception:  # noqa: BLE001  (確認の失敗で、配信を止めない)
-                log.exception("自動ブラックアウトの確認で例外")
+                self._throttled_exception("blackout", "自動ブラックアウトの確認で例外")
+                self._blackout_fails += 1
+                if self._blackout_fails >= 5 and self._blackout_on:
+                    self.warnings["blackout_error"] = ("自動ブラックアウトが動いていません。見せたくないウィンドウを開く前に、"
+                                                       "「映像を隠す」を押すか、配信を止めてください。")
             time.sleep(BLACKOUT_POLL_SEC if self._blackout_on else 0.5)
 
     def _blackout_view(self) -> dict:
@@ -6089,7 +6352,10 @@ class Streamer:
             # 鍵が合わない相手には、つながない(なりすましの可能性)。再試行もしない
             self._rt_fails = MAX_RTSP_TUNNEL_FAILS
             self.rtsp_state = "failed"
-            self.warnings["rtsp_tunnel"] = "Pinggy のサーバーの鍵が、想定と違います。安全のため、接続しませんでした。"
+            # M18: 鍵は、Pinggy が正規に入れ替えたときも変わる(そのときは、アプリの更新で新しい鍵を入れる)
+            self.warnings["rtsp_tunnel"] = ("Pinggy のサーバーの鍵が、想定と違います。安全のため、接続しませんでした。"
+                                            "Pinggy が鍵を正規に変えた可能性もあります。アプリを最新にしてください。"
+                                            "最新でも直らないときは、ネットワークの途中で通信が書き換えられている恐れがあります。")
             self._stop_rtsp_proc()
             return
         life = pinggy.parse_lifetime(line)
@@ -6200,7 +6466,25 @@ class Streamer:
             k, v = k.strip(), v.strip()
             self.stats[k] = v
             if k == "out_time_us" and v.isdigit():
-                self._out_samples.append((time.time(), int(v) / 1e6))
+                now, val = time.time(), int(v) / 1e6
+                self._out_samples.append((now, val))
+                if val > self._out_last_val:
+                    self._out_last_val, self._out_advanced_at = val, now
+
+    def _throttled_exception(self, key: str, msg: str) -> None:
+        """M12: 例外を記録する。同じ key は 60 秒に 1 回だけ(残りは debug)。except の中で呼ぶ。"""
+        now = time.monotonic()
+        if now - self._exc_log_at.get(key, -1e9) >= 60.0:
+            self._exc_log_at[key] = now
+            log.exception(msg)
+        else:
+            log.debug(msg, exc_info=True)
+
+    def _output_stalled(self, now: Optional[float] = None) -> bool:
+        """出力済みの長さが FFMPEG_STALL_SEC 秒以上増えていないか。作り直し・再開の途中は、見ない。"""
+        if self._resync_busy or "restart" in self.warnings or not self._out_advanced_at:
+            return False
+        return (now if now is not None else time.time()) - self._out_advanced_at > FFMPEG_STALL_SEC
 
     def _instant_speed(self, window: float = 8.0) -> Optional[float]:
         """直近 window 秒の処理速度(1.0 = 実時間どおり)。十分なデータがなければ None。
@@ -6219,6 +6503,32 @@ class Streamer:
 
     # -- 監視 --
     def _watch(self, gen: int) -> None:
+        """監視を続ける。思わぬ例外で監視が止まると、ffmpeg が止まっても、だれも気づかない(配信中のまま)ので、受け止めて続ける。"""
+        while self._gen == gen and self.phase == "live":
+            try:
+                self._watch_loop(gen)
+                return
+            except Exception:  # noqa: BLE001
+                self._throttled_exception("watch", "配信の監視で例外(監視を続けます)")
+                time.sleep(0.7)
+
+    def _watch_audio_device(self) -> None:
+        """M11: PC の出力デバイスの音を取り込んでいて、そのデバイスが無くなった(抜いた・切り替えた)ら、知らせて、取り直す。"""
+        fd = self._feeder
+        if type(fd) is not LoopbackFeeder or fd._stream is None:
+            return
+        try:
+            active = bool(fd._stream.is_active())
+        except Exception:  # noqa: BLE001
+            active = False
+        if active or time.monotonic() - self._audio_lost_at < 30.0:
+            return
+        self._audio_lost_at = time.monotonic()
+        self.warnings["audio"] = "音を取り込んでいた出力デバイスが使えなくなりました。いまの既定のデバイスで取り直しています…"
+        self._log("音声デバイスが使えなくなったため、取り直します")
+        threading.Thread(target=self.change_audio, args=(AUTO_AUDIO,), daemon=True).start()
+
+    def _watch_loop(self, gen: int) -> None:
         """ffmpeg / MediaMTX の異常終了、外部公開の切断、PC の負荷を監視する。"""
         while self._gen == gen and self.phase == "live":
             mt = self._procs.get("mediamtx")
@@ -6233,7 +6543,7 @@ class Streamer:
                 try:
                     self._follow_tick()
                 except Exception:  # noqa: BLE001  (追従の不具合で、配信の監視を止めない)
-                    log.exception("ウィンドウの追従で例外")
+                    self._throttled_exception("watch1", "ウィンドウの追従で例外")
             elif wc is not None and (getattr(wc, "pip_hwnd", 0) or getattr(wc, "pip_camera", "")) and not self._hidden:
                 try:
                     with self._follow_lock:                          # 追従しないときも、重ねている窓の見守りは、する
@@ -6243,12 +6553,12 @@ class Streamer:
                             else:
                                 self._pip_watch(wc)
                 except Exception:  # noqa: BLE001
-                    log.exception("ピクチャ・イン・ピクチャの見守りで例外")
+                    self._throttled_exception("watch2", "ピクチャ・イン・ピクチャの見守りで例外")
             if getattr(wc, "phone_main", False) and not self._hidden and not wc.capturing:
                 try:
                     wc._launch()
                 except Exception:  # noqa: BLE001
-                    log.exception("スマホカメラ受信デコーダの再起動に失敗")
+                    self._throttled_exception("watch3", "スマホカメラ受信デコーダの再起動に失敗")
             if self._follower is None and wc is not None and not getattr(wc, "phone_main", False) and not self._hidden and self._capture_dead(wc):
                 self.error = "配信が止まりました。選んだウィンドウが閉じられたか、取り込めなくなりました。ウィンドウを開き直して、もう一度始めてください。"
                 self._log(self.error)
@@ -6263,37 +6573,50 @@ class Streamer:
                 self._log(self.error)
                 threading.Thread(target=self.stop, daemon=True).start()
                 return
+            if ff is not None and ff.poll() is None and self._output_stalled():
+                # S3: ffmpeg は生きているのに、映像を出さなくなった(画面は「配信中」のまま、視聴者だけ止まる)
+                if self._try_restart_ffmpeg(gen, f"映像の出力が {FFMPEG_STALL_SEC:.0f} 秒以上止まっていました"):
+                    continue
+                self.error = "配信が止まりました。映像の出力が止まったまま、再開できませんでした。もう一度始めてください。"
+                self._log(self.error)
+                threading.Thread(target=self.stop, daemon=True).start()
+                return
             s = self.settings
             if s and s.tunnel:
                 cf = self._procs.get("cloudflared")
                 if cf is not None and cf.poll() is not None and not getattr(self, "_tunnel_restarting", False):
                     self._restart_tunnel(async_wait=True)
-                elif self.tunnel_state == "connecting" and time.time() - self._tunnel_started > TUNNEL_TIMEOUT_SEC:
-                    self.tunnel_state = "failed"
-                    self.warnings["tunnel"] = ("外部公開に接続できません。インターネット接続を確認してください。"
-                                               "この PC と同じ LAN では引き続き視聴できます。")
-                    self._emit_tunnel_event("failed")
+                elif (self.tunnel_state == "connecting" and time.time() - self._tunnel_started > TUNNEL_TIMEOUT_SEC
+                      and not getattr(self, "_tunnel_restarting", False)):
+                    # M17: 「接続中」のまま固まったら、失敗として止めず、つなぎ直す(回数の上限のあとは、5 分ごと)
+                    self._log("外部公開の接続が終わらないため、つなぎ直します")
+                    self._restart_tunnel(async_wait=True)
+                elif (self.tunnel_state == "failed" and time.time() >= getattr(self, "_tunnel_slow_retry_at", float("inf"))
+                      and not getattr(self, "_tunnel_restarting", False)):
+                    self._tunnel_slow_retry_at = float("inf")
+                    self._tunnel_restarts = MAX_TUNNEL_RESTARTS - 1         # 1 回だけ試す(失敗すれば、また 5 分後)
+                    self._restart_tunnel(async_wait=True)
                 else:
                     try:
                         self._watch_tunnel_health(gen)
                     except Exception:  # noqa: BLE001
-                        log.exception("外部公開の死活監視で例外")
+                        self._throttled_exception("watch4", "外部公開の死活監視で例外")
 
             if s and (s.record or s.replay_seconds):
                 try:
                     self._rec_tick()
                 except Exception:  # noqa: BLE001
-                    log.exception("録画の監視で例外")
+                    self._throttled_exception("watch5", "録画の監視で例外")
             if s and s.topaz:
                 try:
                     self._watch_topaz()
                 except Exception:  # noqa: BLE001
-                    log.exception("TopazChat の監視で例外")
+                    self._throttled_exception("watch6", "TopazChat の監視で例外")
             if s and s.rtsp_tunnel:
                 try:
                     self._watch_rtsp()
                 except Exception:  # noqa: BLE001  (低遅延リンクの不具合で、配信の監視(ffmpeg の自動再開など)を止めない)
-                    log.exception("低遅延の外部公開の監視で例外")
+                    self._throttled_exception("watch7", "低遅延の外部公開の監視で例外")
 
             speed = self._instant_speed()
             if speed is not None and speed < 0.85:
@@ -6303,11 +6626,15 @@ class Streamer:
             try:
                 self._watch_adaptive_bitrate(gen, speed)
             except Exception:  # noqa: BLE001
-                log.exception("自動ビットレート調整で例外")
+                self._throttled_exception("watch8", "自動ビットレート調整で例外")
+            try:
+                self._watch_audio_device()
+            except Exception:  # noqa: BLE001
+                self._throttled_exception("audio_device", "音声デバイスの監視で例外")
             try:
                 self._watch_av_sync(gen)
             except Exception:  # noqa: BLE001
-                log.exception("音ズレ監視で例外")
+                self._throttled_exception("watch9", "音ズレ監視で例外")
             time.sleep(0.7)
 
     def _emit_tunnel_event(self, kind: str) -> None:
@@ -6390,7 +6717,7 @@ class Streamer:
             self._adaptive_good_since = 0.0
             if self._adaptive_bad_since == 0.0:
                 self._adaptive_bad_since = now
-            elif now - self._adaptive_bad_since >= 15.0 and self._adaptive_step < 2:
+            elif now - self._adaptive_bad_since >= 15.0 and self._adaptive_step < 2 and now >= self._adaptive_no_drop_until:
                 nxt = self._adaptive_step + 1
                 target = self._adaptive_target_kbps(nxt)
                 if target < self._adaptive_cur_kbps - 200:
@@ -6405,6 +6732,7 @@ class Streamer:
                 nxt = self._adaptive_step - 1
                 target = self._adaptive_target_kbps(nxt)
                 self._adaptive_good_since = 0.0
+                self._adaptive_no_drop_until = now + 1800.0
                 self._adaptive_busy = True
                 threading.Thread(target=self._apply_adaptive_bitrate, args=(gen, nxt, target), daemon=True).start()
         else:
@@ -6447,8 +6775,7 @@ class Streamer:
                 self._adaptive_last_change = time.monotonic()
                 if ok:
                     self._ffmpeg_ctx = (ffmpeg, s_new, enc, info_ctx)
-                    if self.settings is not None:
-                        self.settings = replace(self.settings, bitrate_kbps=new_kbps)
+                    self._set_settings(bitrate_kbps=new_kbps)
                     self._adaptive_step = new_step
                     self._adaptive_cur_kbps = new_kbps
                     if new_step > 0:
@@ -6483,7 +6810,9 @@ class Streamer:
             self._av_drift_bad += 1
             if self._av_drift_bad >= 2 and now - self._av_last_resync >= 60.0:
                 self._log(f"音ズレ(約 {drift:+.0f} ms)を検知したため、自動で同期を合わせ直します")
-                self.resync_av(auto=True)
+                # M26: 合わせ直しは数秒かかり、_audio_lock を持つ。監視(配信サーバーの停止・トンネルの死活)を止めないよう、別のスレッドで
+                self._av_drift_bad = 0
+                threading.Thread(target=self.resync_av, kwargs={"auto": True}, daemon=True, name="av-resync").start()
         else:
             self._av_drift_bad = 0
 
@@ -6558,7 +6887,7 @@ class Streamer:
                     if old is not None:
                         old.close_out = False          # ffmpeg の標準入力は閉じない(HLS を途切れさせない)
                         old.stop()
-                    new = make_feeder(info_ctx, getattr(f.stdin, "buffer", f.stdin))
+                    new = make_feeder(info_ctx, getattr(f.stdin, "buffer", f.stdin), gate=self._audio_hidden)
                     new.start()
                     self._feeder = new
                     ok = f.poll() is None
@@ -6589,18 +6918,25 @@ class Streamer:
             self._log("映像と音声の同期を合わせ直しました" + ("(自動)" if auto else ""))
             return True, "映像と音声の同期を合わせ直しました"
 
+    def _set_settings(self, **kw: Any) -> None:
+        """M26: settings の一部の値を、ほかの差し替えと取り違えないよう、まとめて書き換える。"""
+        with self._settings_lock:
+            if self.settings is not None:
+                self.settings = replace(self.settings, **kw)
+
     def set_mix(self, exe: str, vol: Optional[int] = None, mute: Optional[bool] = None) -> bool:
         """配信中に、アプリごとの音量・ミュートを変える。ミキサーで取り込んでいないときは、何もしない(False)。"""
         key = exe.lower()
-        if self.settings is not None:               # 切り替えや、自動再開のあとも、同じ音量で続けるため
-            m = dict(self.settings.mix)
-            cur = dict(m.get(key, {"vol": 100, "mute": key in MIX_DEFAULT_MUTED}))
-            if vol is not None:
-                cur["vol"] = max(0, min(int(vol), 150))
-            if mute is not None:
-                cur["mute"] = bool(mute)
-            m[key] = cur
-            self.settings = replace(self.settings, mix=m)
+        with self._settings_lock:
+            if self.settings is not None:               # 切り替えや、自動再開のあとも、同じ音量で続けるため
+                m = dict(self.settings.mix)
+                cur = dict(m.get(key, {"vol": 100, "mute": key in MIX_DEFAULT_MUTED}))
+                if vol is not None:
+                    cur["vol"] = max(0, min(int(vol), 150))
+                if mute is not None:
+                    cur["mute"] = bool(mute)
+                m[key] = cur
+                self.settings = replace(self.settings, mix=m)
         fd = self._feeder
         if isinstance(fd, MixFeeder):
             fd.set_gain(exe, vol, mute)
@@ -6625,8 +6961,8 @@ class Streamer:
                 return False, "テスト映像では、変えられません"
             ffmpeg, s_old, enc, info_old = ctx
             gen = self._gen
-            req = replace(self.settings, audio_device=device)
-            self.settings = req
+            self._set_settings(audio_device=device)
+            req = self.settings
             self.warnings.pop("audio", None)
             s_new, info_new = self._resolve_audio(req, ffmpeg)
             f = self._procs.get("ffmpeg")
@@ -6636,7 +6972,7 @@ class Streamer:
                 if old is not None:
                     old.close_out = False          # 出力(ffmpeg の入力)は、閉じない
                     old.stop()
-                new = make_feeder(info_new, f.stdin.buffer)
+                new = make_feeder(info_new, f.stdin.buffer, gate=self._audio_hidden)
                 new.start()
                 self._feeder = new
                 self._ffmpeg_ctx = (ffmpeg, s_new, enc, info_new)
@@ -6720,7 +7056,9 @@ class Streamer:
             self._tunnel_base = ""
         if self._tunnel_restarts >= MAX_TUNNEL_RESTARTS:
             self.tunnel_state = "failed"
-            self.warnings["tunnel"] = "外部公開の接続が切れ、再接続できませんでした。配信を止めて、もう一度始めてください。"
+            self.tunnel_fail_kind, why = classify_tunnel_failure(list(self._cf_errors), getattr(self, "_last_probe_err", ""))
+            self.warnings["tunnel"] = why + " 5 分ごとに、自動で再接続を試し続けます。"
+            self._tunnel_slow_retry_at = time.time() + TUNNEL_SLOW_RETRY_SEC
             self._emit_tunnel_event("failed")
             self._tunnel_restarting = False
             return
@@ -6728,7 +7066,8 @@ class Streamer:
         self.warnings["tunnel"] = "外部公開が切れたため、再接続しています…"
         self._emit_tunnel_event("reconnecting")
         self._log(f"外部公開を再接続します({self._tunnel_restarts}/{MAX_TUNNEL_RESTARTS})")
-        wait_sec = min(2 * self._tunnel_restarts, 10)
+        # M17: 間隔を倍々に広げる(2, 4, 8, 16, 30 秒…)。短い間隔で叩き続けると、相手の制限を悪化させる
+        wait_sec = min(2 ** self._tunnel_restarts, 30)
 
         def finish() -> None:
             try:
@@ -6758,17 +7097,24 @@ class Streamer:
 
     # -- 停止 --
     def _teardown(self) -> None:
+        def safe(what: str, fn: Callable[[], object]) -> None:
+            # 1 つが失敗しても、残りのプロセス(ffmpeg・cloudflared など)は必ず止める(止まらないと、配信が続いてしまう)
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                log.exception("停止処理で例外(%s)。続けます", what)
+
         if self._media_watcher:
-            self._media_watcher.stop()
+            safe("曲名の取得", self._media_watcher.stop)
             self._media_watcher = None
-        self._kill_ffmpeg()
+        safe("ffmpeg", self._kill_ffmpeg)
         if self._wincap:
-            self._wincap.stop()
+            safe("取り込み", self._wincap.stop)
             self._wincap = None
         if self._music_canvas:
-            self._music_canvas.stop()
+            safe("音楽の画面", self._music_canvas.stop)
             self._music_canvas = None
-        self._rec.reset()
+        safe("録画", self._rec.reset)
         self._follower = None
         self._follow_info = None
         self._live_monitor, self._live_monitor_dim, self._home_monitor, self._home_monitor_dim = None, (0, 0), None, (0, 0)
@@ -6796,10 +7142,10 @@ class Streamer:
             shutil.rmtree(self._replay_dir, ignore_errors=True)
             self._replay_dir = None
         if self._proxy:
-            self._proxy.close()
+            safe("HLS 中継", self._proxy.close)
             self._proxy = None
         self._link_token, self._tunnel_base = "", ""
-        self._stop_world_watch()
+        safe("ワールドの見張り", self._stop_world_watch)
         self._world_count, self._world_at = 0, 0.0
         self.urls = {}
         self.tunnel_state = "off"
@@ -6832,7 +7178,7 @@ def _main() -> int:
     ap.add_argument("--source", choices=["monitor", "window", "test"], default="test")
     ap.add_argument("--monitor", type=int, default=0)
     ap.add_argument("--hwnd", type=int, default=0)
-    ap.add_argument("--preset", default="recommended")
+    ap.add_argument("--preset", default="compat")
     ap.add_argument("--audio", default="")
     ap.add_argument("--lan", action="store_true")
     ap.add_argument("--no-tunnel", action="store_true")

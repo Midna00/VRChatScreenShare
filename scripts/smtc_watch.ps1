@@ -30,6 +30,7 @@ try {
   exit 2
 }
 
+$musicApps = 'spotify|applemusic|itunes|tidal|amazon ?music|zunemusic|media\.player|deezer|youtubemusic|musicbee|foobar2000|aimp|winamp'
 $lastKey = ''
 $coverKey = ''
 $coverTries = 0
@@ -41,8 +42,12 @@ while ($true) {
       foreach ($x in $sessions) {
         try { if ($x.SourceAppUserModelId -match 'Spotify') { $sel = $x; break } } catch {}
       }
-      if (-not $sel) { $sel = $mgr.GetCurrentSession() }
+      # Spotify only: never fall back to another app (its title would be shown on the stream)
     } else {
+      if ($Prefer -ne 'any') {
+        # 'auto' = music players only. Browsers (private videos) need the explicit 'any' choice.
+        $sessions = @($sessions | Where-Object { try { $_.SourceAppUserModelId -match $musicApps } catch { $false } })
+      }
       $playing = @()
       foreach ($x in $sessions) {
         try {
@@ -59,7 +64,8 @@ while ($true) {
         foreach ($x in $sessions) {
           try { if ($x.SourceAppUserModelId -match 'Spotify') { $sel = $x; break } } catch {}
         }
-        if (-not $sel) { $sel = $mgr.GetCurrentSession() }
+        if (-not $sel -and $Prefer -eq 'any') { $sel = $mgr.GetCurrentSession() }
+        if (-not $sel -and $sessions.Count -gt 0) { $sel = $sessions[0] }
       }
     }
     if (-not $sel) {
@@ -84,7 +90,8 @@ while ($true) {
           $stream = $asStream.Invoke($null, @($st))
           $ms = New-Object System.IO.MemoryStream
           $stream.CopyTo($ms)
-          if ($ms.Length -gt 0) {
+          # M7: another app controls this data; drop anything larger than 10 MB
+          if ($ms.Length -gt 0 -and $ms.Length -le 10000000) {
             $tmp = Join-Path $OutDir 'cover_new.tmp'
             $dst = Join-Path $OutDir 'cover_new.png'
             [System.IO.File]::WriteAllBytes($tmp, $ms.ToArray())

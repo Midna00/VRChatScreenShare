@@ -120,7 +120,8 @@ def run(cancel: Optional[threading.Event] = None, post: Callable[[str, bytes], N
 
 
 # 画質のおすすめ(engine.PRESETS と同じ名前。大きい順)。bitrate は、engine.PRESETS の値と合わせる(tests が確かめる)
-LADDER = (("quality", "高画質", 16000), ("recommended", "おすすめ", 6000), ("compat", "互換性優先", 3000))
+# S5: 「高画質」(1080p60・16 Mbps)は VRChat(AVPro)での再生が未確認なので、勧めない(選ぶことはできる)
+LADDER = (("recommended", "標準(1080p)", 6000), ("compat", "互換性優先", 3000))
 TOPAZ_KBPS = 2000
 
 
@@ -172,4 +173,8 @@ def recommend(up_mbps: float, tunnel: bool = True, rtsp_tunnel: bool = False, to
         msg += " ただし、見る人の回線にも、約 16 Mbps の余裕が要ります。細い人がいるときは、画質を下げてください。"
     elif level == "tight":
         msg += " 余裕は少なめです。ほかの通信(ダウンロードなど)を止めると、安定します。"
+    # M16: 外へ出るリンクは、見る人 1 人ごとに、同じ量の上りを使う。この結果は 1 人分の目安
+    room = (usable * 0.8 - extra) / max(1, kbps * copies)
+    viewers = int(max(1.0, min(999.0, room))) if room == room else 1     # 異常な値(inf・nan)でも落ちない
+    msg += f" これは見る人 1 人分の目安です。1 人増えるごとに約 {kbps * copies / 1000:.0f} Mbps 増え、この上りでは約 {viewers} 人までが目安です。"
     return {"preset": key, "label": label, "level": level, "need_mbps": round(need, 1), "usable_mbps": round(usable / 1000, 1), "message": msg + note}

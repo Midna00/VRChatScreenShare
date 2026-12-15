@@ -154,7 +154,18 @@ class PhoneCamTests(unittest.TestCase):
             self.assertEqual(h400.get("Connection"), "close")
 
             # 5) 敵対的ケース: 上限超え(300KB 超)フレーム → 413 + Connection: close
-            st, _, h413 = req("POST", "/phone_secret_tok/frame?seq=5&cid=device_bravo_02", b"\xff\xd8\xff\xe0" + (b"A" * phonecam.MAX_FRAME_BYTES))
+            # 本文は送らず、ヘッダーで大きさだけを伝える(本文を送り切ると、サーバーが読まずに閉じたとき
+            # Windows では RST になり、413 の返事より先に接続エラーになって、テストが断続的に落ちる)
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                c.putrequest("POST", "/phone_secret_tok/frame?seq=5&cid=device_bravo_02")
+                c.putheader("Content-Length", str(phonecam.MAX_FRAME_BYTES + 4))
+                c.endheaders()
+                r413 = c.getresponse()
+                st, h413 = r413.status, dict(r413.getheaders())
+                r413.read()
+            finally:
+                c.close()
             self.assertEqual(st, 413)
             self.assertEqual(h413.get("Connection"), "close")
 

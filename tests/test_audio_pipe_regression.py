@@ -321,6 +321,10 @@ class AudioPipelineRegressionTests(unittest.TestCase):
         self.assertEqual(st._av_drift_bad, 1)
         st._av_last_check = 0.0
         st._watch_av_sync(1)
+        for _ in range(100):                                       # M26: 合わせ直しは、別のスレッドで動く
+            if called:
+                break
+            time.sleep(0.01)
         self.assertEqual(called, [True])
 
     def test_resync_av_hot_swaps_pipe_feeder_without_killing_ffmpeg(self):
@@ -360,7 +364,7 @@ class AudioPipelineRegressionTests(unittest.TestCase):
         self.assertEqual(killed, [], "ffmpeg must NOT be killed during pipe resync (would break VRChat HLS player)")
         self.assertFalse(old_feeder.close_out)
         old_feeder.stop.assert_called_once()
-        mk.assert_called_once_with(info, fake_ff.stdin.buffer)
+        mk.assert_called_once_with(info, fake_ff.stdin.buffer, gate=st._audio_hidden)
         new_feeder.start.assert_called_once()
         self.assertIs(st._feeder, new_feeder)
         self.assertEqual(len(fake_wc._q), 0)
@@ -410,8 +414,9 @@ class AudioPipelineRegressionTests(unittest.TestCase):
             active_src_lock = threading.Lock()
             active_src: list[engine._MixSource] = []
 
-            def make_live_feeder(info, out):
+            def make_live_feeder(info, out, gate=None):
                 mf = engine.MixFeeder(info, out)
+                mf.gate = gate
                 src = engine._MixSource("test.exe")
                 mf._src["test.exe"] = src
                 with active_src_lock:

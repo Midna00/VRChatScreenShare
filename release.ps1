@@ -3,11 +3,13 @@
 # Usage:
 #   .\release.ps1 -Version 1.0.1
 #   .\release.ps1                  (builds current VERSION in server.py)
-#   .\release.ps1 -SkipTests -NoSign
+#   .\release.ps1 -SkipTests -NoSign      (zip gets -UNTESTED / -UNSIGNED in its name: never publish it)
+#   .\release.ps1 -CertThumbprint <40 hex>  (pick the signing cert when more than one pinned cert is installed)
 param(
     [string]$Version = '',
     [switch]$SkipTests,
     [switch]$NoSign,
+    [string]$CertThumbprint = '',
     [string]$DeployDir = 'C:\APP\VRChatScreenShare_new'
 )
 
@@ -42,6 +44,18 @@ foreach ($f in 'bin\mediamtx.exe', 'bin\cloudflared.exe', 'bin\ffmpeg.exe', 'bin
     if (-not (Test-Path $f)) { throw "Missing required file: $f" }
 }
 
+# S16: build only with the pinned tool versions and the known bundled parts
+Write-Host '== reproducibility checks'
+python -X utf8 tools\release_checks.py lock
+if ($LASTEXITCODE -ne 0) { throw 'Installed packages differ from requirements.lock' }
+python -X utf8 tools\release_checks.py bin
+if ($LASTEXITCODE -ne 0) { throw 'bin\ files differ from bin\SHA256.txt (if you replaced a part on purpose: python tools\release_checks.py bin --write)' }
+
+# M23: never /MIR into a folder that is not a dedicated deploy folder
+if ($DeployDir -and ((Split-Path -Leaf $DeployDir) -notmatch '(?i)_new$')) {
+    throw "DeployDir must be a dedicated folder whose name ends with _new (got: $DeployDir). Use -DeployDir '' to skip."
+}
+
 Write-Host '== proccap'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if ((-not (Test-Path 'bin\proccap.exe')) -or ((Get-Item 'tools\proccap.cs').LastWriteTime -gt (Get-Item 'bin\proccap.exe').LastWriteTime)) {
@@ -52,10 +66,8 @@ if ((-not (Test-Path 'bin\proccap.exe')) -or ((Get-Item 'tools\proccap.cs').Last
 
 if (-not $SkipTests) {
     Write-Host '== tests'
-    python -X utf8 -m unittest `
-        tests.test_app_updater tests.test_v11_features tests.test_phonecam `
-        tests.test_ui tests.test_ux_agy tests.test_server tests.test_safety tests.test_updater `
-        tests.test_engine tests.test_pip tests.test_link_token tests.test_blackout tests.test_profiles
+    # S15: run every test module (a fixed list missed the v1.2.2 bug)
+    python -X utf8 -B -W ignore -m unittest discover -s tests -t .
     if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 }
 
@@ -75,34 +87,48 @@ if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 $appOut = Join-Path $stage $name
 Write-Host '== docs'
 Copy-Item README.md, THIRD_PARTY_NOTICES.md "$appOut\" -Force -ErrorAction Stop
+# S10 / S13: the ZIP gets a short README.txt (how to start, SmartScreen, uninstall) and the full license texts
+Copy-Item README.txt "$appOut\" -Force -ErrorAction Stop
+Copy-Item licenses "$appOut\licenses" -Recurse -Force -ErrorAction Stop
 
 if (-not $NoSign) {
     Write-Host '== sign'
-    # R2: Read ALLOWED_SIGNER_THUMBPRINTS from app_updater.py so we never sign with an unpinned cert
-    $updaterTxt = [System.IO.File]::ReadAllText((Join-Path $root 'app_updater.py'), (New-Object System.Text.UTF8Encoding($false)))
-    $allowedThumbs = @([regex]::Matches($updaterTxt, '(?i)ALLOWED_SIGNER_THUMBPRINTS[\s\S]*?\(([\s\S]*?)\)') | ForEach-Object {
-        [regex]::Matches($_.Groups[1].Value, '[0-9A-Fa-f]{40}') | ForEach-Object { $_.Value.ToUpperInvariant() }
-    })
-    if ($allowedThumbs.Count -lt 1) { throw 'Could not read ALLOWED_SIGNER_THUMBPRINTS from app_updater.py' }
+    # R2 / M23: ask app_updater itself for the pinned thumbprints (no regex over the source)
+    $allowedThumbs = @((python -X utf8 tools\release_checks.py thumbprints) -split '\s+' | Where-Object { $_ -match '^[0-9A-F]{40}$' })
+    if ($LASTEXITCODE -ne 0 -or $allowedThumbs.Count -lt 1) { throw 'Could not read ALLOWED_SIGNER_THUMBPRINTS from app_updater.py' }
     $certs = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction Stop | Where-Object {
         ($_.NotAfter -gt (Get-Date)) -and ($allowedThumbs -contains $_.Thumbprint.ToUpperInvariant())
     })
+    # C4: during a certificate change both certs are pinned; never pick one silently
+    if ($CertThumbprint) {
+        $certs = @($certs | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $CertThumbprint.Trim().ToUpperInvariant() })
+    }
     if ($certs.Count -lt 1) {
         throw ('No valid pinned code-signing certificate found in Cert:\CurrentUser\My (allowed: ' + ($allowedThumbs -join ', ') + ')')
     }
+    if ($certs.Count -gt 1) {
+        throw ('More than one pinned certificate is installed. Choose one with -CertThumbprint: ' + (($certs | ForEach-Object { $_.Thumbprint }) -join ', '))
+    }
     $cert = $certs[0]
+    $daysLeft = [int]($cert.NotAfter - (Get-Date)).TotalDays
+    if ($daysLeft -lt 180) { Write-Warning "The signing certificate expires in $daysLeft days. Follow docs/11 (certificate change) now." }
     Write-Host ("cert: $($cert.Subject) [$($cert.Thumbprint)]")
 
     function Sign-FilePinned([string]$targetPath) {
-        $sig = Set-AuthenticodeSignature -FilePath $targetPath -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' -ErrorAction SilentlyContinue
-        if ((-not $sig) -or (-not $sig.SignerCertificate)) {
-            Write-Warning "Timestamp server unavailable; signing without RFC3161 timestamp: $targetPath"
-            $sig = Set-AuthenticodeSignature -FilePath $targetPath -Certificate $cert -HashAlgorithm SHA256 -ErrorAction Stop
+        # M20: a signature without a timestamp dies with the certificate, so never fall back to one
+        $sig = $null
+        foreach ($tsa in 'http://timestamp.digicert.com', 'http://timestamp.sectigo.com') {
+            $sig = Set-AuthenticodeSignature -FilePath $targetPath -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $tsa -ErrorAction SilentlyContinue
+            if ($sig -and $sig.SignerCertificate -and $sig.TimeStamperCertificate) { break }
+            Write-Warning "Timestamp server failed ($tsa): $targetPath"
+            $sig = $null
         }
+        if (-not $sig) { throw "No timestamp server answered. Check the network and run again: $targetPath" }
         $chk = Get-AuthenticodeSignature -LiteralPath $targetPath -ErrorAction Stop
         if ((-not $chk.SignerCertificate) -or ($chk.SignerCertificate.Thumbprint.ToUpperInvariant() -ne $cert.Thumbprint.ToUpperInvariant())) {
             throw "signing failed: $targetPath ($($chk.StatusMessage))"
         }
+        if (-not $chk.TimeStamperCertificate) { throw "signed without a timestamp: $targetPath" }
         Write-Host ("signed: $targetPath  [" + $chk.Status + "]")
     }
 
@@ -131,20 +157,30 @@ if (-not $NoSign) {
     if ($LASTEXITCODE -ne 0) { throw 'verify_release_package self-check failed' }
 }
 
+# S17: start the built exe once before shipping it (data folders point to a temp folder)
+Write-Host '== smoke test (start the built exe)'
+python -X utf8 tools\release_checks.py smoke "$appOut"
+if ($LASTEXITCODE -ne 0) { throw 'The built exe did not start' }
+
 Write-Host '== zip & SHA256SUMS.txt'
-$zipName = "$name-$ver-win64.zip"
+# M23: a zip that skipped signing or tests gets a name the auto-updater never accepts
+$tag = ''
+if ($NoSign) { $tag += '-UNSIGNED' }
+if ($SkipTests) { $tag += '-UNTESTED' }
+$zipName = "$name-$ver-win64$tag.zip"
 $zip = Join-Path 'dist' $zipName
 if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction Stop }
 Compress-Archive -Path "$appOut" -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
 $sha = (Get-FileHash -Path $zip -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
 if ($sha -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 hash: $sha" }
-$sumsPath = Join-Path $root 'dist\SHA256SUMS.txt'
+$sumsPath = Join-Path $root ("dist\SHA256SUMS$tag.txt")
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($sumsPath, "$sha  $zipName`r`n", $utf8NoBom)
 $mb = [math]::Round((Get-Item $zip -ErrorAction Stop).Length / 1MB, 1)
 Write-Host "zip:  $zip ($mb MB)"
 Write-Host "sha:  $sha"
-Write-Host "sums: dist\SHA256SUMS.txt"
+Write-Host "sums: $sumsPath"
+if ($tag) { Write-Warning "This build is$tag. Do NOT publish it." }
 
 if ($DeployDir -and (Test-Path $DeployDir)) {
     Write-Host "== deploy to $DeployDir"

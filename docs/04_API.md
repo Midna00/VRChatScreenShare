@@ -1,6 +1,7 @@
 # 04 画面用 HTTP API
 
 実装: `server.py` の `AppServer`。画面(`ui/app.js`)だけが使う。外部に、公開しない。
+この一覧は v1.0.0 時点のもので、すべてを載せていない(`/api/phonecam/*`・`/api/app-update*`・`/api/resync`・`/api/rotate-link` など)。**食い違うときは、`server.py` の経路の表(`_api`)を正とする。**
 
 ## 共通の守り
 - `127.0.0.1` のみで待ち受け。ポートは、起動ごとに変わる。
@@ -55,7 +56,7 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 | `POST /api/refresh` | デバイスの再探索(202) |
 | `POST /api/open-sound-settings` / `POST /api/open-videos` | Windows の音量設定 / 録画の保存先を、エクスプローラで開く(開く先は、固定) |
 | `POST /api/profiles/save|apply|delete` | 設定セット(`/api/profiles` 配下) |
-| `POST /api/idle-image` | 待機の画像のアップロード(画像のバイト列。検査して、安全な PNG に作り直す) |
+| `POST /api/idle-image/upload` | 待機の画像のアップロード(画像のバイト列。検査して、安全な PNG に作り直す) |
 
 ## 追加するときの約束
 1. 型を厳密に検証する(`bool` は `int` でもあるので、`isinstance(x, bool)` を先に弾く)。

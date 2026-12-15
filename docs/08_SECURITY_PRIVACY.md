@@ -17,10 +17,10 @@
 - **未確認**: 実ゲームを起動しての試験は、していない(アカウントを守るため)。
 
 ## 外への通信(これだけ)
-Cloudflare(公開・回線テスト約 60 MB)/ Pinggy(任意)/ TopazChat(任意)/ lrclib.net(歌詞。曲名・アーティスト・アルバム・長さ)/ GitHub(部品の更新の確認とダウンロード。アプリ名だけの User-Agent)。利用状況の送信・広告・アカウントは、無い。
+Cloudflare(公開・回線テスト約 60 MB)/ Pinggy(任意)/ TopazChat(任意)/ lrclib.net(歌詞。曲名・アーティスト・アルバム・長さ)/ GitHub(アプリ本体と部品の更新の確認とダウンロード。アプリ名だけの User-Agent。設定「更新を、自動で確認する」をオフにすると、起動時には問い合わせない)。利用状況の送信・広告・アカウントは、無い。
 
 ## アプリ本体の自動更新(`app_updater.py`)
-取得先は公式 GitHub Releases のみ(HTTPS・許可ホストへのリダイレクトのみ)。ZIP の SHA-256 照合に加え、配布物全体(`_internal` の DLL・`.pyd`・同梱 exe・スクリプト・UI 含む)を覆う署名済みカタログ(`VRChatScreenShare.cat`)を `Test-FileCatalog` で検証し、許可済み証明書 Thumbprint との一致およびカタログ内 `release_manifest.json` のバージョン一致(巻き戻し攻撃防止)を確認してから適用する。適用前に旧版を退避し、コピー失敗時は自動ロールバックする。
+取得先は公式 GitHub Releases のみ(HTTPS・許可ホストへのリダイレクトのみ)。ZIP の SHA-256 照合に加え、配布物全体(`_internal` の DLL・`.pyd`・同梱 exe・スクリプト・UI 含む)を覆う署名済みカタログ(`VRChatScreenShare.cat`)を `Test-FileCatalog` で検証し、許可済み証明書 Thumbprint との一致およびカタログ内 `release_manifest.json` のバージョン一致(巻き戻し攻撃防止)を確認してから適用する。適用前に旧版を退避し、コピー失敗時は自動ロールバックする。差し替え後は新しい版の起動を最大 60 秒待ち(新しい版が `update_ok.flag` を書く)、起動しなければ新しい版を止めて元の版に戻し、次の起動時に画面で知らせる。成功時は元の版を `%LOCALAPPDATA%\VRChatScreenShare\previous_version` に 1 世代だけ残す。
 
 ## 部品の自動更新(`updater.py`)
 取得先は、公式のリリースだけ(HTTPS・許可したホストへのリダイレクトだけ)。SHA-256 を照合(示されないものは、使わない)。cloudflared は、署名も確認。別の場所に展開して、動作確認(MediaMTX は実際に起動、FFmpeg は、機能と符号化の試験)に、通ったものだけを、次の配信から使う。同梱の部品は、書き換えない。配信中は、置き換えない。**限界**: MediaMTX と FFmpeg は、配布元の署名が無く、リリースの乗っ取りは、検出できない(オフにできる)。

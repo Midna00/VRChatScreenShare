@@ -177,11 +177,11 @@ class MonitorCaptureCommandTests(unittest.TestCase):
         plain = engine.build_ffmpeg_args("ffmpeg.exe", s, "libx264", engine.Ports(), None, None, None)
         self.assertTrue(any("ddagrab" in x for x in plain))
 
-    def test_live_switch_default_off_and_bool_only(self):
-        self.assertFalse(engine.Settings().live_switch)
-        self.assertTrue(engine.Settings.from_dict({"live_switch": True}).live_switch)
-        self.assertFalse(engine.Settings.from_dict({"live_switch": "yes"}).live_switch)
-        self.assertFalse(engine.Settings.from_dict({"live_switch": 1}).live_switch)
+    def test_live_switch_default_on_and_bool_only(self):
+        self.assertTrue(engine.Settings().live_switch)                                  # 画面配信でも「隠す」を使えるように
+        self.assertFalse(engine.Settings.from_dict({"live_switch": False}).live_switch)
+        self.assertTrue(engine.Settings.from_dict({"live_switch": "no"}).live_switch)   # 真偽値でなければ、既定
+        self.assertTrue(engine.Settings.from_dict({"live_switch": 0}).live_switch)
 
 
 class MonitorSizeTests(unittest.TestCase):

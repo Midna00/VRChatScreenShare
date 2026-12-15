@@ -336,15 +336,19 @@ class Updater:
     @staticmethod
     def _verify_signature(exe: Path, signer: str) -> None:
         ps_exe = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
-        ps = ("$s = Get-AuthenticodeSignature -LiteralPath $args[0]; "
-              "if ($s.Status -eq 'Valid' -and $s.SignerCertificate) { $s.SignerCertificate.Subject } else { 'INVALID:' + $s.Status }")
+        # -Command の後ろの引数は $args に入らない(命令の文字列に連結される)ので、パスは環境変数で渡す
+        ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:VRC_SIG_PATH; "
+              "if ($s.Status -eq 'Valid' -and $s.SignerCertificate) { "
+              "$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } "
+              "else { 'INVALID:' + $s.Status }")
         try:
-            r = subprocess.run([ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps, str(exe)], capture_output=True,
-                               timeout=60, creationflags=CREATE_NO_WINDOW)
+            r = subprocess.run([ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                               timeout=60, creationflags=CREATE_NO_WINDOW,
+                               env={**os.environ, "VRC_SIG_PATH": str(Path(exe).resolve())})
         except (OSError, subprocess.SubprocessError) as e:
             raise UpdateError(f"署名を確認できません: {e}") from e
         out = r.stdout.decode("utf-8", "replace").strip()
-        if out.startswith("INVALID") or signer not in out:
+        if out.startswith("INVALID") or out != signer:          # L2: 証明書の名前(CN)の完全一致(部分一致では、似た名前を通してしまう)
             raise UpdateError(f"署名が、{signer} のものではありません({out[:60]})。更新を中止しました")
 
     def _selftest(self, name: str, stage: Path) -> None:

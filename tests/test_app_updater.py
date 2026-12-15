@@ -45,6 +45,7 @@ class AppUpdaterUnitTests(unittest.TestCase):
             install_dir=self.install_dir,
             frozen=frozen,
             temp_root=self.temp_root,
+            state_dir=self.temp_root / "state",
         )
 
     def test_check_detects_newer_version_with_github_digest(self) -> None:

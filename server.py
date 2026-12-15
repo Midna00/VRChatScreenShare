@@ -101,7 +101,8 @@ def copy_to_clipboard(text: str) -> bool:
     if not text.isascii():
         return False
     try:
-        r = subprocess.run(["clip"], input=text.encode("ascii"), timeout=5, creationflags=CREATE_NO_WINDOW)
+        clip = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "clip.exe")   # L2: アプリのフォルダの同名ファイルを拾わない
+        r = subprocess.run([clip], input=text.encode("ascii"), timeout=5, creationflags=CREATE_NO_WINDOW)
         return r.returncode == 0
     except Exception:
         log.exception("クリップボードへのコピーに失敗")
@@ -453,7 +454,8 @@ class AppServer:
     def start_update_check(self) -> None:
         """起動のときに、アプリ本体と部品の更新を、裏で確認する(配信中は、しない)。テストでは、呼ばれない(main だけが呼ぶ)。"""
         try:
-            if self.streamer.phase == "idle":
+            # M21: 「自動で更新を確認する」をオフにしたら、起動時に GitHub へ問い合わせない(手動の確認はできる)
+            if self.settings.auto_update and self.streamer.phase == "idle":
                 self.app_updater.check_in_background(delay=5.0, manual=False)
         except Exception:  # noqa: BLE001 (更新の失敗で、起動を妨げない)
             log.exception("アプリ本体の更新確認を始められません")

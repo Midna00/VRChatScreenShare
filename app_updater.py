@@ -51,6 +51,12 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 _UNSAFE_BATCH_CHARS = set('"\r\n%&|^<>!')
+# 更新後の起動確認: 新しい版が起動して、この印を書くまで待つ。書かれなければ、元の版に戻す(C3)
+HEALTH_FLAG = "update_ok.flag"
+FAILED_NOTICE = "update_failed.txt"
+PREVIOUS_DIR = "previous_version"
+HEALTH_TIMEOUT_SEC = 60
+_VERSION_RE = re.compile(r"^\d+(?:\.\d+){1,3}$")
 
 
 class AppUpdateError(Exception):
@@ -299,9 +305,31 @@ def verify_release_package(
         verify_authenticode_signature(proccap, allowed_thumbprints=allowed_thumbprints, timeout=min(timeout, 20.0))
 
 
+def _system_exe(name: str) -> str:
+    """L2: アプリフォルダやカレントディレクトリの同名ファイルを拾わないよう、System32 のフルパスで返す。"""
+    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
+    return str(Path(sysroot) / "System32" / name)
+
+
 def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, log_file: Path,
-                       script_path: Path) -> Path:
-    """アプリ終了後に安全にファイルを差し替えて再起動する .cmd スクリプトを書く。"""
+                       script_path: Path, new_version: str = "", state_dir: Optional[Path] = None,
+                       health_timeout_sec: int = HEALTH_TIMEOUT_SEC, kill_image: str = APP_EXE) -> Path:
+    """アプリ終了後に安全にファイルを差し替えて再起動する .cmd スクリプトを書く。
+
+    差し替えたあと、新しい版が起動して HEALTH_FLAG を書くまで待つ。書かれなければ(起動直後に落ちる版を
+    配ってしまったとき)、新しい版を止めて元の版に戻し、FAILED_NOTICE を残して元の版を起動する。
+    元の版は、成功時に PREVIOUS_DIR へ 1 世代だけ残す(手で戻せるように)。"""
+    if new_version and not _VERSION_RE.match(new_version):
+        raise AppUpdateError(f"バージョン番号が不正です: {new_version!r}")
+    state = Path(state_dir) if state_dir is not None else Path(log_file).parent
+    state.mkdir(parents=True, exist_ok=True)
+    ok_s = _check_safe_batch_path(state / HEALTH_FLAG)
+    failed_s = _check_safe_batch_path(state / FAILED_NOTICE)
+    prev_s = _check_safe_batch_path(state / PREVIOUS_DIR)
+    taskkill_s = _check_safe_batch_path(Path(_system_exe("taskkill.exe")))
+    tries = max(1, int(health_timeout_sec))
+    if not re.match(r"^[\w .-]+\.exe$", kill_image):
+        raise AppUpdateError("止めるプログラムの名前が不正です")
     src_s = _check_safe_batch_path(src_root)
     dst_s = _check_safe_batch_path(install_dir)
     stg_s = _check_safe_batch_path(staging_root)
@@ -320,6 +348,10 @@ def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, lo
         f'set "BAK={bak_s}"',
         f'set "LOG={log_s}"',
         f'set "EXE={exe_s}"',
+        f'set "OK={ok_s}"',
+        f'set "FAILED={failed_s}"',
+        f'set "PREV={prev_s}"',
+        f'set "NEWVER={new_version or "?"}"',
         'echo [%date% %time%] update start >> "%LOG%"',
         # 旧プロセスの終了待ち(最大約 40 秒、VRChatScreenShare.exe のロック解除を待つ)
         "ping -n 3 127.0.0.1 >nul",
@@ -354,11 +386,37 @@ def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, lo
             "if errorlevel 8 goto fail_restore",
         ]
     lines += [
-        'echo [%date% %time%] update ok, restarting >> "%LOG%"',
-        'rmdir /s /q "%STG%" >nul 2>&1',
+        'echo [%date% %time%] files replaced, starting the new version >> "%LOG%"',
+        'if exist "%OK%" del /q "%OK%" >nul 2>&1',
         'start "" "%EXE%"',
+        # 起動確認: 新しい版が起動して OK の印を書くまで待つ(約 1 秒ごと)
+        "set /a HT=0",
+        ":health_loop",
+        'if exist "%OK%" goto healthy',
+        "set /a HT+=1",
+        f"if %HT% GEQ {tries} goto fail_health",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto health_loop",
+        ":healthy",
+        'del /q "%OK%" >nul 2>&1',
+        'echo [%date% %time%] update ok (v%NEWVER% started) >> "%LOG%"',
+        # 元の版を 1 世代だけ残す(同じドライブなら移動するだけ。できなければ消す)
+        'if exist "%PREV%" rmdir /s /q "%PREV%" >nul 2>&1',
+        'move "%BAK%" "%PREV%" >nul 2>&1',
+        'rmdir /s /q "%STG%" >nul 2>&1',
         'endlocal',
         '(goto) 2>nul & del "%~f0"',
+        ":fail_health",
+        'echo [%date% %time%] the new version did not start, rolling back >> "%LOG%"',
+        # shortcut: 起動した新しい版の PID を cmd では取れないため、名前で止める。別の場所の同名アプリも止まり得る
+        f'"{taskkill_s}" /F /IM "{kill_image}" >> "%LOG%" 2>&1',
+        "set /a TRIES=0",
+        ":health_unlock",
+        '2>nul (>>"%EXE%" call ) && goto fail_restore',
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 20 goto fail_restore",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto health_unlock",
         ":fail_locked",
         'echo [%date% %time%] update aborted (exe still locked) >> "%LOG%"',
         'rmdir /s /q "%STG%" >nul 2>&1',
@@ -372,7 +430,8 @@ def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, lo
         'endlocal',
         '(goto) 2>nul & del "%~f0"',
         ":fail_restore",
-        'echo [%date% %time%] update failed (robocopy error), restoring backup >> "%LOG%"',
+        'echo [%date% %time%] update failed, restoring backup >> "%LOG%"',
+        'echo %NEWVER%> "%FAILED%"',
         f'if exist "%BAK%\\{APP_EXE}" copy /Y "%BAK%\\{APP_EXE}" "%EXE%" >> "%LOG%" 2>&1',
     ]
     if has_internal:
@@ -393,7 +452,7 @@ def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, lo
 class AppUpdater:
     def __init__(self, current_version: str, repo: str = APP_REPO,
                  install_dir: Optional[Path] = None, frozen: Optional[bool] = None,
-                 temp_root: Optional[Path] = None) -> None:
+                 temp_root: Optional[Path] = None, state_dir: Optional[Path] = None) -> None:
         self.current_version = current_version
         self.repo = repo
         self.frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
@@ -404,6 +463,8 @@ class AppUpdater:
         else:
             self.install_dir = paths.resource_dir()
         self.temp_root = Path(temp_root) if temp_root is not None else (Path(tempfile.gettempdir()) / "VRChatScreenShare")
+        # 起動確認の印・失敗の知らせ・1 世代前の版を置く場所(設定と同じ、ユーザーごとのフォルダ)
+        self.state_dir = Path(state_dir) if state_dir is not None else paths.data_dir()
         self._lock = threading.RLock()
         self._state = "idle"     # idle | checking | available | up_to_date | downloading | verifying | extracting | restarting | error
         self._latest = ""
@@ -425,6 +486,23 @@ class AppUpdater:
         self.download: Callable[..., str] = updater.download
         self.verify_signatures: Callable[..., None] = self._default_verify_signatures
         self.spawn_helper: Callable[[Path], None] = self._default_spawn_helper
+        self._load_failed_notice()
+
+    def _load_failed_notice(self) -> None:
+        """前回の更新が起動確認に失敗して元の版に戻ったら、画面に知らせる(知らせは 1 回だけ)。"""
+        p = self.state_dir / FAILED_NOTICE
+        try:
+            ver = p.read_text(encoding="utf-8", errors="replace").strip()[:20]
+            p.unlink()
+        except OSError:
+            return
+        ver = ver if _VERSION_RE.match(ver) else ""
+        self._state = "error"
+        self._error = (f"v{ver} " if ver else "") + "への更新後に起動を確認できなかったため、元の版(v" + \
+            f"{self.current_version})に戻しました。詳しくは logs\\update.log をご覧ください"
+        self._status = self._error
+        log.warning("前回のアプリ更新は失敗し、元の版に戻りました(v%s)", ver or "?")
+
 
     def _default_verify_signatures(self, src_root: Path, expected_version: str = "") -> None:
         verify_release_package(src_root, expected_version=expected_version)
@@ -500,6 +578,8 @@ class AppUpdater:
                     self._checked_at = time.time()
                     return self.snapshot()
             tag = str(rel.get("tag_name") or "").strip()
+            if not re.fullmatch(r"[vV]?\d+(?:\.\d+){1,3}", tag):           # L2: タグ名は一時フォルダの名前にも使う
+                raise AppUpdateError("リリースのタグ名が不正です")
             latest_ver = tag.lstrip("vV")
             latest_tuple = updater.parse_version(latest_ver)
             current_tuple = updater.parse_version(self.current_version)
@@ -591,7 +671,7 @@ class AppUpdater:
 
     def _default_spawn_helper(self, script_path: Path) -> None:
         subprocess.Popen(
-            ["cmd.exe", "/c", str(script_path)],
+            [_system_exe("cmd.exe"), "/c", str(script_path)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -673,7 +753,8 @@ class AppUpdater:
 
                 log_file = paths.log_dir() / "update.log"
                 script_path = self.temp_root / f"apply_update_{os.getpid()}.cmd"
-                write_apply_script(src_root, self.install_dir, staging_root, log_file, script_path)
+                write_apply_script(src_root, self.install_dir, staging_root, log_file, script_path,
+                                   new_version=target_ver, state_dir=self.state_dir)
 
                 with self._lock:
                     self._state = "restarting"
@@ -696,3 +777,12 @@ class AppUpdater:
 
         threading.Thread(target=run, daemon=True, name="app-update-apply").start()
         return True, f"v{target_ver} の更新を始めました"
+
+
+def mark_started(state_dir: Optional[Path] = None) -> None:
+    """起動が済んだことを、更新の適用スクリプトに知らせる(適用スクリプトは、新しい版を起動する前に、この印を消す)。"""
+    d = Path(state_dir) if state_dir is not None else paths.data_dir()
+    try:
+        (d / HEALTH_FLAG).write_text("ok", encoding="utf-8")
+    except OSError:
+        log.warning("起動確認の印を書けません", exc_info=True)

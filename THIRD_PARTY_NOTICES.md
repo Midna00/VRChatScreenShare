@@ -1,15 +1,16 @@
 # 第三者のソフトウェア
 
-このアプリは、次のソフトウェアを同梱・利用しています。配布するときは、それぞれのライセンス条件を守ってください。
-下の表のライセンスは、各プロジェクトの公開情報に基づく概要です。配布前に、同梱するバージョンのライセンス文を必ず確認してください。
+このアプリは、次のソフトウェアを同梱・利用しています。ライセンスの全文は、配布物の `licenses/` フォルダにあります。
 
-| ソフトウェア | 用途 | ライセンス(概要) | 入手先 |
-|---|---|---|---|
-| MediaMTX v1.21.4 | 配信サーバー | MIT | https://github.com/bluenviron/mediamtx |
-| cloudflared 2026.11.2 | 外部公開(Quick Tunnel) | Apache-2.0 | https://github.com/cloudflare/cloudflared |
-| FFmpeg | 画面の取り込み・エンコード | ビルドにより LGPL-2.1+ または GPL-2+/3+ | https://ffmpeg.org/ |
-| PyAudioWPatch(PortAudio) | PC の出力音の取り込み | MIT 系 | https://pypi.org/project/PyAudioWPatch/ |
-| Python | 実行環境 | PSF License | https://www.python.org/ |
+| ソフトウェア | 用途 | ライセンス | 全文 | 入手先 |
+|---|---|---|---|---|
+| MediaMTX v1.21.4 | 配信サーバー | MIT(Copyright (c) 2019 aler9) | `licenses/MediaMTX-LICENSE.txt` | https://github.com/bluenviron/mediamtx |
+| cloudflared 2026.11.2 | 外部公開(Quick Tunnel) | Apache-2.0(NOTICE ファイルなし) | `licenses/Apache-2.0.txt` | https://github.com/cloudflare/cloudflared |
+| FFmpeg n8.1.3 | 画面の取り込み・エンコード | LGPL-3.0-or-later(`--enable-version3`) | `licenses/FFmpeg-LGPL-3.0.txt`、`licenses/GPL-3.0.txt` | https://ffmpeg.org/ |
+| PyAudioWPatch 0.2.12.9 | PC の出力音の取り込み | Apache-2.0(Copyright (c) 2022 S0D3S) | `licenses/PyAudioWPatch-LICENSE.txt`、`licenses/Apache-2.0.txt` | https://pypi.org/project/PyAudioWPatch/ |
+| PortAudio(PyAudioWPatch に内蔵) | 音声の入出力 | MIT(Copyright (c) 1999-2006 Ross Bencina and Phil Burk) | `licenses/PortAudio-LICENSE.txt` | http://www.portaudio.com/ |
+| Python 3.12(OpenSSL・libffi・bzip2・xz などの同梱物を含む) | 実行環境 | PSF License ほか | `licenses/Python-3.12-LICENSE.txt` | https://www.python.org/ |
+| PyInstaller 6.22.3(起動部分) | exe の作成 | GPL-2.0 と、作った exe の配布を認める例外 | `licenses/PyInstaller-COPYING.txt` | https://pyinstaller.org/ |
 
 ## 同梱している FFmpeg(LGPL)
 
@@ -17,10 +18,13 @@
 
 - ビルド: FFmpeg n8.1.3(`n8.1.3-41-ga8029b6528-20261127`)。BtbN/FFmpeg-Builds の `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`
 - 配布元: https://github.com/BtbN/FFmpeg-Builds (ビルドの設定とスクリプトも、ここで公開されています)
-- ソースコード: https://ffmpeg.org/download.html (`n8.1` ブランチ)
-- ライセンス文: `bin/FFMPEG_LICENSE.txt`
+- ソースコード: FFmpeg のコミット `a8029b6528`(`n8.1.3` タグから 41 コミット後)。https://github.com/FFmpeg/FFmpeg/commit/a8029b6528 。
+  BtbN のビルドの設定とスクリプトは https://github.com/BtbN/FFmpeg-Builds にあります(同梱したビルドの日付: 2026-11-27)。
+  入手できないときは、作者に連絡いただければ、同じソースを提供します。
+- ライセンス文: `licenses/FFmpeg-LGPL-3.0.txt`(LGPL-3.0)と、それが参照する `licenses/GPL-3.0.txt`(`bin/FFMPEG_LICENSE.txt` も同じ LGPL-3.0 の全文です)
 - FFmpeg のライブラリ(`avcodec-*.dll` など)は、DLL として別ファイルのまま同梱しています。同じ名前・互換性のある DLL に差し替えて使うこともできます(LGPL の「再リンクの自由」)。
-- 画面の取り込みとエンコードには、GPU のエンコーダ(NVENC / AMF / QSV)だけを使います。libx264 などの GPL 部品は含まれません。
+- エンコードには、GPU のエンコーダ(NVENC / AMF / QSV)か、Windows 標準の Media Foundation(h264_mf)を使います。libx264 などの GPL 部品は含まれません。
+- アプリの自動更新は `_internal` フォルダを丸ごと置き換えるため、自分で差し替えた DLL は、更新のたびに元に戻ります(差し替え直してください)。
 
 FFmpeg を差し替えて配布する場合(GPL の full ビルドなど)は、そのビルドのライセンス条件(GPL ではソース提供の義務など)を満たしてください。
 

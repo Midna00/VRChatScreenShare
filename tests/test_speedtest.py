@@ -106,8 +106,9 @@ class RecommendTests(unittest.TestCase):
             self.assertEqual(engine.PRESETS[key]["bitrate_kbps"], kbps, key)
 
     def test_basic_choices(self):
-        self.assertEqual(speedtest.recommend(100)["preset"], "quality")
+        self.assertEqual(speedtest.recommend(100)["preset"], "recommended")   # S5: 「高画質」は VRChat で未確認なので、勧めない
         self.assertEqual(speedtest.recommend(25)["preset"], "recommended")
+        self.assertNotIn("quality", [k for k, _l, _b in speedtest.LADDER])
         self.assertEqual(speedtest.recommend(8)["preset"], "compat")
         r = speedtest.recommend(2)
         self.assertEqual(r["preset"], "compat")
@@ -115,8 +116,8 @@ class RecommendTests(unittest.TestCase):
         self.assertIn("足りません", r["message"])
 
     def test_more_outputs_need_more_upload(self):
-        base = speedtest.recommend(30)["preset"]
-        heavy = speedtest.recommend(30, rtsp_tunnel=True, topaz=True)["preset"]
+        base = speedtest.recommend(15)["preset"]
+        heavy = speedtest.recommend(15, rtsp_tunnel=True, topaz=True)["preset"]
         order = [k for k, _l, _b in speedtest.LADDER]
         self.assertGreaterEqual(order.index(heavy), order.index(base))            # 重い設定では、画質は、同じか、下がる
         self.assertNotEqual(base, heavy)
@@ -138,7 +139,7 @@ class RecommendTests(unittest.TestCase):
 
     def test_local_only_ignores_upload(self):
         r = speedtest.recommend(0.1, tunnel=False)
-        self.assertEqual(r["preset"], "quality")
+        self.assertEqual(r["preset"], "recommended")
         self.assertIn("関係ありません", r["message"])
 
     def test_weird_numbers_do_not_crash(self):

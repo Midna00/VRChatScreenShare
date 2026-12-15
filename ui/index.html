@@ -88,7 +88,7 @@
           <div id="idle-error" class="notice error" role="alert" hidden></div>
           <p class="footnote error-actions" id="idle-error-actions" hidden>原因は、<a href="#/settings/help">「困ったとき」</a>か、<a href="#/settings/diag">「診断」のログ</a>で調べられます。</p>
           <div id="ffmpeg-missing" class="notice error" role="alert" hidden>
-            ffmpeg が見つかりません。アプリの bin フォルダに ffmpeg.exe を置いてください。
+            映像の部品(ffmpeg)が見つかりません。配布 ZIP を、別のフォルダに展開し直してから起動してください。ウイルス対策ソフトが部品を隔離していないかも確認してください。
           </div>
           <div id="app-update-banner" class="notice info update-banner" role="status" hidden>
             <span class="msg" id="app-update-banner-msg"></span>
@@ -167,7 +167,7 @@
           <div class="status" role="status" aria-live="polite">
             <span class="dot" id="live-dot" aria-hidden="true"></span>
             <h1 id="live-title" class="large-title">配信中</h1>
-            <span class="time" id="live-time">00:00</span>
+            <span class="time" id="live-time" aria-hidden="true">00:00</span>
           </div>
           <p class="nowplaying" id="live-nowplaying" hidden></p>
           <p class="lyric-status" id="live-lyrics" hidden></p>
@@ -180,10 +180,12 @@
             <div class="card-label">リンク</div>
             <div class="linkbox" id="link-box">
               <span class="spinner" id="link-spinner" aria-hidden="true"></span>
-              <input id="link-main" type="text" readonly spellcheck="false" aria-label="配信のリンク">
+              <input id="link-main" type="password" readonly spellcheck="false" autocomplete="off" aria-label="配信のリンク(画面に映っても読まれないよう、伏せています)">
+              <button type="button" class="btn small" id="btn-reveal-link" aria-pressed="false" hidden>表示</button>
               <button type="button" class="btn tint small" id="btn-copy-inline" hidden>コピー</button>
             </div>
             <p class="card-note" id="link-note"></p>
+            <div class="notice info" id="viewer-note">VRChat で見るには、見る人全員(あなた自身も)が、VRChat のメニューの「設定」(Settings)にある「信頼されていない URL を許可」(Allow Untrusted URLs)をオンにします。見終わったら、オフに戻すと安全です。リンクを知っている人は、誰でも見られます。</div>
             <button type="button" class="btn tint small rotate-btn" id="btn-rotate-link" hidden>リンクを作り直す</button>
           </div>
 
@@ -285,7 +287,6 @@
             </a>
           </div>
 
-          <p class="footnote" id="viewer-note">見る人は、VRChat の設定で「信頼されていない URL を許可」をオンにしてください(見終わったら、オフに戻すと安全です)。リンクを知っている人は、誰でも見られます。</p>
         </div>
       </section>
 
@@ -340,8 +341,8 @@
           <p class="footnote" id="topaz-quality-note" hidden>TopazChat へ送る映像は、ここの設定にかかわらず、720p まで(2 Mbps 以下)です。ここでの画質は、ほかのリンクに使われます。</p>
           <p class="footnote" id="music-quality-note" hidden>音楽モードでは、画質の設定は使いません。映像は、ジャケット・曲名・歌詞だけの軽いもの(約 0.3Mbps)に固定です。</p>
           <div class="group choices" role="radiogroup" aria-label="画質のプリセット" id="seg-preset">
-            <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="recommended"><span class="cell-text"><span class="cell-label">おすすめ</span><span class="cell-sub" data-desc="recommended"></span></span><svg class="check"><use href="#i-check"/></svg></button>
-            <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="compat"><span class="cell-text"><span class="cell-label">互換性優先</span><span class="cell-sub" data-desc="compat"></span></span><svg class="check"><use href="#i-check"/></svg></button>
+            <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="compat"><span class="cell-text"><span class="cell-label">互換性優先(おすすめ)</span><span class="cell-sub" data-desc="compat"></span></span><svg class="check"><use href="#i-check"/></svg></button>
+            <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="recommended"><span class="cell-text"><span class="cell-label">標準(1080p)</span><span class="cell-sub" data-desc="recommended"></span></span><svg class="check"><use href="#i-check"/></svg></button>
             <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="quality"><span class="cell-text"><span class="cell-label">高画質</span><span class="cell-sub" data-desc="quality"></span></span><svg class="check"><use href="#i-check"/></svg></button>
             <button type="button" class="cell choice" role="radio" aria-checked="false" data-preset="custom"><span class="cell-text"><span class="cell-label">カスタム</span><span class="cell-sub" data-desc="custom"></span></span><svg class="check"><use href="#i-check"/></svg></button>
           </div>
@@ -368,7 +369,7 @@
           <div class="group">
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">遅延を小さくする</span><span class="cell-sub">見る人の側の遅れが、約 0.5 秒縮みます(目安: 約 3.5 秒)。回線が不安定な人は、映像が途切れやすくなることがあります。</span></span>
               <input id="set-lowlatency" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">混雑時にビットレートを自動調整する</span><span class="cell-sub">上り回線や PC の負荷で映像の遅れが続いたとき、自動でビットレートを下げて安定化します(落ち着くと戻ります)。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">PC が重いとき、ビットレートを自動で下げる</span><span class="cell-sub">PC の負荷で映像の出力が 15 秒以上遅れ続けたとき、ビットレートを下げます(下げるときに、映像が数秒止まります)。回線の混雑には反応しません。落ち着いて 3 分たつと戻し、戻してから 30 分は下げません。</span></span>
               <input id="set-adaptive" type="checkbox" role="switch" class="switch"></label>
           </div>
         </fieldset>
@@ -479,7 +480,7 @@
         <p class="notice warn lock-note" hidden>配信中は、変えられません。配信を止めると、変えられます。</p>
         <fieldset class="lockable" id="lock-share">
           <div class="group">
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">インターネットに公開</span><span class="cell-sub">Cloudflare Tunnel を使います。ポート開放は不要です。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">インターネットに公開</span><span class="cell-sub">Cloudflare の無料の Quick Tunnel(試用向けの機能)を使います。ポート開放は不要です。稼働の保証はなく、つなぎ直すとリンクが変わります(貼り直しが必要です)。大人数・長時間の配信では、Cloudflare の規約で制限されることがあります。</span></span>
               <input id="set-tunnel" type="checkbox" role="switch" class="switch"></label>
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">同じ LAN にも公開</span><span class="cell-sub">初回は Windows のファイアウォールの許可が出ます。※LAN 用の RTSP リンクには合言葉は付きません。</span></span>
               <input id="set-lan" type="checkbox" role="switch" class="switch"></label>
@@ -492,7 +493,7 @@
 
           <h2 class="group-title" hidden>低遅延(RTSP)</h2>
           <div class="group" hidden>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">低遅延リンクも作る</span><span class="cell-sub">Pinggy の無料トンネルを使います。遅れは約 0.5 秒です(HLS は約 3 秒)。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">低遅延リンクも作る</span><span class="cell-sub">Pinggy の無料トンネル(試用向け)を使います。遅れは約 0.5 秒です(HLS は約 3 秒)。無料の枠は 60 分ごとに切れ、リンクが変わります(貼り直しが必要です)。</span></span>
               <input id="set-rtsp-tunnel" type="checkbox" role="switch" class="switch"></label>
           </div>
           <p class="footnote" hidden>注意: 映像と音が、Pinggy(第三者)のサーバーを通ります。リンクは 60 分ごとに変わり、見ている人は、貼り直す必要があります。リンクの名前に、この PC のインターネット上のアドレス(IP アドレス)が含まれます。サーバーが遠いと、遅れが増えることがあります。</p>
@@ -564,7 +565,7 @@
       <section id="page-privacy" class="page" data-title="プライバシー" hidden>
         <h1 class="large-title">プライバシー</h1>
         <div class="group">
-          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">見せたくないウィンドウを、自動で隠す</span><span class="cell-sub">下のウィンドウが開いたら、映像をすぐ隠して、待機の画像を映します。閉じると、2 秒ほどで戻ります。配信中でも変えられます。</span></span>
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">見せたくないウィンドウを、自動で隠す</span><span class="cell-sub">下のウィンドウが開いたら、映像をすぐ隠して待機の画像を映し、音も無音にします。閉じると、2 秒ほどで戻ります。配信中でも変えられます。</span></span>
             <input id="set-blackout" type="checkbox" role="switch" class="switch"></label>
         </div>
         <p class="footnote" id="bo-note">「画面」を映しているときは、画面のどこかに(どのディスプレイでも)開いていれば、隠します。「ウィンドウ」を映しているときは、映しているウィンドウが当たるときだけ隠します(ブラウザのタブのタイトルに、決めた言葉が出たときも隠します)。※検出までの数フレーム(約 0.1 秒)は配信・録画に映り込む可能性があり、ストアアプリ(UWP)はタイトル条件での指定が必要です。</p>
@@ -607,7 +608,7 @@
           <div class="group">
             <div class="cell hk-row"><span class="cell-text"><span class="cell-label">ミュートの切り替え</span><span class="cell-sub" id="hk-mute-msg"></span></span>
               <input id="hk-mute" type="text" class="hk-input" readonly placeholder="なし" aria-label="ミュートのホットキー"><button type="button" class="btn small" data-clear="mute" aria-label="ミュートのホットキーを消す">消す</button></div>
-            <div class="cell hk-row"><span class="cell-text"><span class="cell-label">映像を隠す・戻す</span><span class="cell-sub" id="hk-hide-msg">ウィンドウ配信のときだけ</span></span>
+            <div class="cell hk-row"><span class="cell-text"><span class="cell-label">映像を隠す・戻す</span><span class="cell-sub" id="hk-hide-msg">映像を隠している間は、音も無音になります</span></span>
               <input id="hk-hide" type="text" class="hk-input" readonly placeholder="なし" aria-label="映像を隠すホットキー"><button type="button" class="btn small" data-clear="hide" aria-label="映像を隠すホットキーを消す">消す</button></div>
             <div class="cell hk-row"><span class="cell-text"><span class="cell-label">リプレイを保存</span><span class="cell-sub" id="hk-replay-msg">「録画」で、リプレイバッファを、オンにしたとき</span></span>
               <input id="hk-replay" type="text" class="hk-input" readonly placeholder="なし" aria-label="リプレイを保存するホットキー"><button type="button" class="btn small" data-clear="replay" aria-label="リプレイのホットキーを消す">消す</button></div>
@@ -640,9 +641,10 @@
         <p class="notice warn lock-note" hidden>配信中は、変えられません。配信を止めると、変えられます。</p>
         <fieldset class="lockable" id="lock-music">
           <div class="group">
-            <label class="cell"><span class="cell-text"><span class="cell-label">曲の取得元</span><span class="cell-sub">「自動」では Spotify のほか YouTube Music(ブラウザ)や Apple Music など再生中のアプリを自動で検出します。</span></span>
+            <label class="cell"><span class="cell-text"><span class="cell-label">曲の取得元</span><span class="cell-sub">「自動」は Spotify・Apple Music などの音楽アプリだけを検出します。ブラウザ(YouTube Music など)は、私的な動画の題名や音が映らないよう、選んだときだけ使います。</span></span>
               <select id="set-music-source" aria-label="音楽の取得元">
-                <option value="auto">自動(Spotify・YouTube Music 等)</option>
+                <option value="auto">自動(音楽アプリ: Spotify・Apple Music 等)</option>
+                <option value="any">自動(ブラウザも: YouTube Music 等)</option>
                 <option value="spotify">Spotify のみ</option>
               </select></label>
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">歌詞を表示する</span><span class="cell-sub">曲名・アーティスト・曲の長さを lrclib.net に送って、歌詞を探します。</span></span>
@@ -691,7 +693,7 @@
         <p class="footnote" id="app-update-notes" hidden></p>
         <h2 class="group-title">同梱している部品</h2>
         <div class="group">
-          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">部品を、自動で最新にする</span><span class="cell-sub">配信サーバー・外部公開・FFmpeg の最新版を、公式の配布元(GitHub)で、起動時に確認します(1 日 1 回まで)。照合と動作確認に通ったものだけを使い、次の配信から有効になります。</span></span>
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">更新を、自動で確認する</span><span class="cell-sub">起動時に、アプリ本体と部品(配信サーバー・外部公開・FFmpeg)の新しい版を、公式の配布元(GitHub)に問い合わせます。送るのはアプリ名だけです。部品は照合と動作確認に通ったものだけを使います。オフにすると、自動では問い合わせません(下のボタンで確認できます)。</span></span>
             <input id="set-autoupdate" type="checkbox" role="switch" class="switch"></label>
           <div class="cell"><span class="cell-label" id="comp-status" role="status">確認していません</span>
             <button type="button" class="btn tint small" id="btn-comp-check">今すぐ確認</button></div>
@@ -731,11 +733,11 @@
         <h1 class="large-title">困ったとき</h1>
         <div class="group faq">
           <details><summary>プレイヤーにエラーが出る / 映らない</summary>
-            <p>先に配信を始めてから、リンクを貼ってください。プレイヤーが AVPro(ライブ配信に対応した方式)になっているか確認し、「診断」の「接続テスト」で原因を調べられます。</p></details>
+            <p>まず、VRChat の「設定」(Settings)の「信頼されていない URL を許可」(Allow Untrusted URLs)がオンか確認してください(配信する人も、見る人も必要です)。次に、配信を始めてから、リンクを貼ってください。プレイヤーが AVPro(ライブ配信に対応した方式)になっているか確認し、「診断」の「接続テスト」で原因を調べられます。</p></details>
           <details><summary>映像が黒い</summary>
             <p>管理者権限のアプリや、保護された画面(DRM の動画など)は取り込めません。ウィンドウで黒いときは、「画面」を選んでください。</p></details>
           <details><summary>音が出ない / 響く</summary>
-            <p>まず「映像」の「テスト映像を使う」をオンにして配信し、VRChat で再生してください。1 秒ごとに「ピッ」と鳴ります。聞こえるなら、配信と再生の経路は正常なので、「音声」で、ゲームの音が流れているアプリを選び直します。聞こえないなら、プレイヤーの音量・ミュートや、ワールド側のスピーカーを確認してください。響くときは、VRChat をミキサーでミュートにします。</p></details>
+            <p>まず「映像」の「テスト映像を使う」をオンにして配信し、VRChat で再生してください。1 秒ごとに「ピッ」と鳴ります。聞こえるなら、配信と再生の経路は正常なので、「音声」で、ゲームの音が流れているアプリを選び直します。聞こえないなら、プレイヤーの音量・ミュートや、ワールド側のスピーカーを確認してください。響くときは、取り込む音を「ミキサー」かアプリにしてください(ミキサーは VRChat の音を取り込みません。「PC 全体の音」には VRChat の音も入ります)。</p></details>
           <details><summary>遅れが大きい</summary>
             <p>「画質」で「遅延を小さくする」をオンにしてください(既定でオンです)。同じ LAN の人は、「ほかのリンク」の RTSP を使うと、さらに小さくなります。</p></details>
         </div>

@@ -64,10 +64,10 @@ def summarize(d: dict) -> str:
         return "音楽モード"
     if d.get("source") == "phone":
         return "スマホカメラ"
-    names = {"recommended": "おすすめ", "compat": "互換性優先", "quality": "高画質"}
-    preset = d.get("preset", "recommended")
+    names = {"recommended": "標準(1080p)", "compat": "互換性優先", "quality": "高画質"}
+    preset = d.get("preset", "compat")
     if not isinstance(preset, str):
-        preset = "recommended"                                   # 壊れた値でも、一覧を壊さない
+        preset = "compat"                                        # 壊れた値でも、一覧を壊さない
     if preset == "custom":
         def num(k, default):
             v = d.get(k, default)

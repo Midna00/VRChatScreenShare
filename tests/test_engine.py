@@ -41,7 +41,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_from_dict_rejects_unknown_enums(self):
         s = engine.Settings.from_dict({"source": "evil", "preset": "x", "encoder": "rm -rf", "profile": "ultra"})
-        self.assertEqual((s.source, s.preset, s.encoder, s.profile), ("monitor", "recommended", "auto", "high"))
+        self.assertEqual((s.source, s.preset, s.encoder, s.profile), ("monitor", "compat", "auto", "high"))
 
     def test_height_zero_means_original(self):
         self.assertEqual(engine.Settings.from_dict({"height": 0}).height, 0)
@@ -165,7 +165,7 @@ class FfmpegArgsTests(unittest.TestCase):
 
     def test_gpu_encoders_use_vbr_with_headroom(self):
         # 実機の画面での比較(SSIM)で、CBR より VBR + 高品質設定の方が高画質だった
-        n = self.args(source="test", audio_device="", _enc="h264_nvenc")
+        n = self.args(source="test", audio_device="", preset="recommended", _enc="h264_nvenc")
         self.assertEqual(n[n.index("-rc") + 1], "vbr")
         self.assertEqual(n[n.index("-tune") + 1], "hq")
         self.assertEqual(n[n.index("-maxrate") + 1], "9000k")        # 6000k の 1.5 倍
@@ -1012,12 +1012,15 @@ class WindowAppAudioTests(unittest.TestCase):
         self.assertEqual(s.audio_device, "app:Game.exe")
         self.assertEqual((st.audio_mode, st.audio_device), ("app", "Game の音だけ"))
 
-    def test_window_of_a_host_process_falls_back_to_whole_pc_audio(self):
+    def test_window_of_a_host_process_falls_back_to_the_mixer_not_whole_pc_audio(self):
         engine.window_process = lambda hwnd: (10, "ApplicationFrameHost.exe")
-        engine.detect_audio = lambda ff: ("", {})
+        engine.detect_audio = lambda ff: self.fail("PC 全体の音(通話・通知音も入る)には、しない")
         st = engine.Streamer()
         s, info = st._resolve_audio(engine.Settings(source="window", window_hwnd=77, window_follow=False, audio_device=engine.AUTO_AUDIO), "ffmpeg")
-        self.assertNotIn("app", info)                        # ウィンドウのアプリには、しない(PC 全体の取り込みを試し、無ければ無音)
+        self.assertNotIn("app", info)
+        self.assertTrue(info["mix"])                          # 既定でミュートの一覧が効くミキサーにする
+        self.assertEqual(s.audio_device, engine.MIX_AUDIO)
+        self.assertIn("audio", st.warnings)
 
     def test_monitor_auto_mixes_the_apps_individually(self):
         st = engine.Streamer()

@@ -44,7 +44,7 @@ class FxTests(unittest.TestCase):
             s = engine.Settings(source=src, audio_device="", fx_sharpen=30).effective()
             a = engine.build_ffmpeg_args("ff", s, "libx264", engine.Ports(), None, None, {"port": 1, "w": 640, "h": 360} if src == "window" else None)
             vf = a[a.index("-vf") + 1]
-            self.assertIn("format=yuv420p,unsharp", vf, src)
+            self.assertRegex(vf, r"format=yuv420p,setparams=[^,]*,unsharp", src)     # M14: BT.709 の目印のあとに、効果
         m = engine.Settings(source="music", audio_device="", fx_sharpen=30).effective()
         a = engine.build_ffmpeg_args("ff", m, "libx264", engine.Ports(), None, {})
         self.assertNotIn("unsharp", " ".join(a))

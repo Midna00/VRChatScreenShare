@@ -354,7 +354,7 @@ def render_phone_page(token: str) -> bytes:
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VRChat 画面配信 · スマホカメラ</title>
 <style>
   :root {{ color-scheme: dark; }}
@@ -416,9 +416,19 @@ def render_phone_page(token: str) -> bytes:
 <script>
 (function() {{
   const TOK = "{safe_tok}";
-  const CID = (window.crypto && typeof window.crypto.randomUUID === 'function')
-    ? window.crypto.randomUUID().replace(/-/g, '')
-    : (Math.random().toString(36).slice(2) + Date.now().toString(36) + '00000000').slice(0, 24);
+  // 再読み込みしても同じ端末と分かるよう、タブの間は同じ ID を使う(変わると「別の端末が接続中」で締め出される)
+  const CID = (function() {{
+    const key = 'vrc_cid_' + TOK;
+    try {{
+      const saved = window.sessionStorage.getItem(key);
+      if (saved && /^[A-Za-z0-9_-]{{8,64}}$/.test(saved)) return saved;
+    }} catch (_e) {{}}
+    const made = (window.crypto && typeof window.crypto.randomUUID === 'function')
+      ? window.crypto.randomUUID().replace(/-/g, '')
+      : (Math.random().toString(36).slice(2) + Date.now().toString(36) + '00000000').slice(0, 24);
+    try {{ window.sessionStorage.setItem(key, made); }} catch (_e) {{}}
+    return made;
+  }})();
   const vid = document.getElementById('vid');
   const cv = document.getElementById('cv');
   const ctx = cv.getContext('2d', {{ alpha: false, desynchronized: true }});
@@ -554,7 +564,13 @@ def render_phone_page(token: str) -> bytes:
       setStatus('送信を開始しました…', 'live');
       scheduleTick();
     }} catch (e) {{
-      setStatus('カメラを開けません: ' + (e && e.message ? e.message : String(e)), 'err');
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) {{
+        setStatus('カメラの使用が許可されていません。ブラウザのアドレス欄の設定でカメラを「許可」にして、このページを再読み込みしてください。', 'err');
+      }} else if (e && e.name === 'NotFoundError') {{
+        setStatus('カメラが見つかりません。ほかのアプリがカメラを使っていないか確かめてください。', 'err');
+      }} else {{
+        setStatus('カメラを開けません: ' + (e && e.message ? e.message : String(e)), 'err');
+      }}
     }}
   }}
 

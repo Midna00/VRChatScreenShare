@@ -149,7 +149,7 @@ class ApplyTests(unittest.TestCase):
         evil = {"preset": "rm -rf", "bitrate_kbps": 10 ** 9, "fps": -5, "height": 99999, "topaz_key": "a/b?c", "tunnel": "yes",
                 "encoder": "../../x", "segment": 1e9, "audio_delay_ms": 10 ** 9, "monitor_index": -3, "mix": "no"}
         s = engine.Settings.from_dict({**asdict(cur), **evil})
-        self.assertEqual(s.preset, "recommended")
+        self.assertEqual(s.preset, "compat")                         # S5: 既定は互換性優先
         self.assertLessEqual(s.bitrate_kbps, 30000)
         self.assertGreaterEqual(s.fps, 10)
         self.assertLessEqual(s.height, 2160)

@@ -24,7 +24,7 @@ class SpeedtestServerTests(ServerTestBase):
         self.assertEqual(d["speedtest"]["recommendation"]["preset"], "recommended")
         self.app.settings = engine.Settings(tunnel=False)
         d2 = self.req("GET", "/api/state")[1]
-        self.assertEqual(d2["speedtest"]["recommendation"]["preset"], "quality")            # インターネットに出さないなら、関係ない
+        self.assertIn("関係ありません", d2["speedtest"]["recommendation"]["message"])        # インターネットに出さないなら、関係ない
 
     def test_refused_while_streaming(self):
         self.streamer.phase = "live"
@@ -44,7 +44,7 @@ class SpeedtestServerTests(ServerTestBase):
                     break
         self.assertTrue(d["ok"])
         self.assertEqual(d["up_mbps"], 55.5)
-        self.assertEqual(d["recommendation"]["preset"], "quality")
+        self.assertEqual(d["recommendation"]["preset"], "recommended")                    # S5: 「高画質」は勧めない
 
     def test_exception_in_the_test_becomes_a_clear_error(self):
         def boom(cancel=None):

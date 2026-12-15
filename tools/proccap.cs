@@ -128,7 +128,7 @@ static class ProcCap
     }
 
     // プロセスが生きているか。ハンドルを開かずに、プロセスの一覧で調べる
-    // (ゲームの不正対策ソフトは、ゲームのプロセスへのハンドルを監視するので、Process.GetProcessById は使わない)。
+    // (ゲームの不正対策ソフトは、ゲームのプロセスへのハンドルを監視するので、プロセスを ID で開く .NET の関数は使わない)。
     static bool Alive(int pid)
     {
         foreach (var p in Snapshot()) if (p.th32ProcessID == (uint)pid) return true;

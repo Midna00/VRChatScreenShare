@@ -50,6 +50,8 @@ def video_args(encoder: str) -> list[str]:
         return ["-c:v", encoder, "-usage", "transcoding", "-quality", "balanced", "-rc", "cbr", "-bf", "0", "-forced_idr", "1", *common]
     if encoder == "h264_qsv":
         return ["-c:v", encoder, "-preset", "veryfast", "-look_ahead", "0", "-bf", "0", "-forced_idr", "1", *common]
+    if encoder == "h264_mf":
+        return ["-c:v", encoder, "-rate_control", "cbr", "-scenario", "live_streaming", "-b:v", f"{VIDEO_KBPS}k"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-bf", "0", *common]
 
 
@@ -63,7 +65,7 @@ def build_args(ffmpeg: str, encoder: str, local_rtsp_port: int, key: str, stream
         "-fflags", "nobuffer", "-flags", "low_delay",
         "-rtsp_transport", "tcp", "-i", f"rtsp://127.0.0.1:{local_rtsp_port}/{stream_path}",
         "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", f"scale=w=-2:h='trunc(min({MAX_HEIGHT},ih)/2)*2':flags=bicubic,format=yuv420p",
+        "-vf", f"scale=w=-2:h='trunc(min({MAX_HEIGHT},ih)/2)*2':flags=bicubic,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
         *video_args(encoder),
         "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*0.5)",
         "-c:a", "copy",

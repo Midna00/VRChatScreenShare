@@ -6,6 +6,7 @@ UI は、Windows に標準で入っている Edge の「アプリ表示」(ア�
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import logging
 import logging.handlers
@@ -20,6 +21,7 @@ import webbrowser
 from pathlib import Path
 from typing import Optional
 
+import app_updater
 import engine
 import paths
 import server
@@ -27,6 +29,8 @@ import server
 WINDOW_SIZE = (500, 780)
 INSTANCE_FILE = "instance.json"
 HEARTBEAT_TIMEOUT = 150  # ブラウザの追跡ができないときだけ使う(秒)
+HEARTBEAT_TIMEOUT_LIVE = 600  # 配信中は長く待つ(誤って終了すると、視聴者が全員切れる)
+HEARTBEAT_CONFIRM_SEC = 10    # M13: スリープ復帰直後は時計が飛ぶので、途絶えた状態が続いたときだけ終了する
 log = logging.getLogger("vrcshare.main")
 
 
@@ -51,11 +55,45 @@ def setup_logging() -> server.LogBuffer:
         sh.setFormatter(logging.Formatter("%(message)s"))
         root.addHandler(sh)
 
+    enable_crash_dump()
+
     def hook(exc_type, exc, tb):
         logging.getLogger("vrcshare").critical("未処理の例外", exc_info=(exc_type, exc, tb))
     sys.excepthook = hook
     threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
     return buf
+
+
+_crash_file = None
+
+
+def enable_crash_dump() -> None:
+    """L5: Python 自体が落ちたとき(ctypes の誤りなど)の、各スレッドの呼び出し履歴を crash.log に残す(ログには残らないため)。"""
+    global _crash_file
+    try:
+        path = paths.log_dir() / "crash.log"
+        if path.exists() and path.stat().st_size > 1_000_000:
+            path.unlink()                                       # 古い記録を、無限に溜めない
+        _crash_file = open(path, "a", encoding="utf-8")         # 開いたままにする(落ちたときに書けるように)
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except (OSError, RuntimeError):
+        _crash_file = None
+
+
+class SilenceWatch:
+    """画面(ブラウザ)からの応答が途絶えたかを決める。1 回の判定では終了しない(スリープ復帰直後の誤判定を防ぐ)。"""
+
+    def __init__(self) -> None:
+        self.since = 0.0
+
+    def expired(self, now: float, last_seen: float, live: bool, mono: float) -> bool:
+        limit = HEARTBEAT_TIMEOUT_LIVE if live else HEARTBEAT_TIMEOUT
+        if now - last_seen <= limit:
+            self.since = 0.0
+            return False
+        if not self.since:
+            self.since = mono
+        return mono - self.since >= HEARTBEAT_CONFIRM_SEC
 
 
 # --------------------------------------------------------------------------
@@ -170,12 +208,20 @@ def main() -> int:
             open_app_window(existing)
             return 0
 
+    try:
+        n = engine.clean_stale_run_dirs()
+        if n:
+            log.info("前回の異常終了で残った一時フォルダを %d 個、削除しました", n)
+    except Exception:  # noqa: BLE001  (掃除できなくても、起動は続ける)
+        log.exception("一時フォルダを掃除できません")
+
     quit_event = threading.Event()
     streamer = engine.Streamer()
     app = server.AppServer(streamer, paths.resource_dir() / "ui", logbuf, on_quit=quit_event.set)
     app.start()
     app.start_update_check()          # 部品の更新を、裏で確認する(24 時間に 1 回まで。配信中は、しない)
     write_instance(app.port, app.token)
+    app_updater.mark_started()        # 更新直後なら、適用スクリプトが、この印で起動を確認する(来なければ元の版に戻す)
     log.info("UI: http://127.0.0.1:%d/ (トークン付き URL でのみ開けます)", app.port)
 
     browser: Optional[subprocess.Popen] = None
@@ -185,6 +231,7 @@ def main() -> int:
         browser = open_app_window(app.url)
     started = time.time()
     tracked = browser is not None
+    silence = SilenceWatch()
     if ns.start or ns.set:
         threading.Thread(target=lambda: (time.sleep(1.5), app.autostart(ns.set, ns.start)), daemon=True).start()
 
@@ -201,7 +248,8 @@ def main() -> int:
                     else:
                         log.info("ウィンドウが閉じられたため終了します")
                         break
-            if not tracked and not ns.no_window and time.time() - app.last_seen > HEARTBEAT_TIMEOUT:
+            if not tracked and not ns.no_window and silence.expired(time.time(), app.last_seen, streamer.phase != "idle",
+                                                                     time.monotonic()):
                 log.info("画面からの応答が途絶えたため終了します")
                 break
     except KeyboardInterrupt:

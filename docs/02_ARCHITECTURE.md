@@ -13,7 +13,7 @@ VRChatScreenShare.exe (main.py, PyInstaller)           ← 1 つの Python プ�
  │    ├─ (任意) Pinggy      ssh で RTSP を公開 / (任意) TopazChat  別の ffmpeg で、720p にして RTMP で送る
  │    ├─ 音の取り込み        LoopbackFeeder / ProcessFeeder / MixFeeder(proccap.exe)→ 本体の ffmpeg の stdin
  │    └─ 録画・リプレイ      別の ffmpeg(recorder.py / relay.py)
- └─ UI: 既定のブラウザ(Edge/Chrome のアプリ窓)で、http://127.0.0.1:<port>/?token=... を開く
+ └─ UI: 既定のブラウザ(Edge/Chrome のアプリ窓)で、http://127.0.0.1:<port>/?t=... を開く
 ```
 子プロセスは、Job Object(`_Job`)に入れ、親が落ちたら、道連れで終わる。
 

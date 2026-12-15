@@ -501,8 +501,8 @@ class SpeedtestAdversarialTests(unittest.TestCase):
         self.assertEqual(speedtest.recommend(12.5)["level"], "ok")
         self.assertEqual(speedtest.recommend(12.49)["level"], "tight")
 
-        # quality (16.0): 26.67 * 0.6 = 16.002 -> quality
-        self.assertEqual(speedtest.recommend(26.67)["preset"], "quality")
+        # S5: 「高画質」は VRChat で未確認なので、上りに余裕があっても勧めない
+        self.assertEqual(speedtest.recommend(26.67)["preset"], "recommended")
         self.assertEqual(speedtest.recommend(26.66)["preset"], "recommended")
 
     def test_recommend_topaz_only_without_tunnel_must_account_for_topaz_upload(self):

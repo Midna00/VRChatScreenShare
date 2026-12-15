@@ -137,7 +137,8 @@ def analyze(facts: dict) -> list[dict]:
     if facts.get("tunnel"):
         st = facts.get("tunnel_state")
         if st == "failed":
-            add(_f("tunnel_failed", "bad", "インターネット向けのリンクを、作れませんでした", "Cloudflare のトンネルに、つながっていません。この PC の中・同じ LAN の人だけ、見られます。",
+            why = str(_d(facts.get("warnings")).get("tunnel", ""))[:200]          # S9: 原因の種類に分けた文(engine.classify_tunnel_failure)
+            add(_f("tunnel_failed", "bad", "インターネット向けのリンクを、作れませんでした", why or "Cloudflare のトンネルに、つながっていません。この PC の中・同じ LAN の人だけ、見られます。",
                    "インターネットの接続と、セキュリティソフトの設定を確認して、配信をもう一度始めてください。", "share"))
         elif not urls.get("public_hls"):
             add(_f("tunnel_pending", "info", "インターネット向けのリンクを、準備しています(またはつなぎ直しています)", "リンクが出るまで、10〜20 秒かかります。つながりが切れたときは、自動で、つなぎ直します。", "リンクが出てから、貼り付けてください。"))
@@ -166,7 +167,7 @@ def analyze(facts: dict) -> list[dict]:
 
     # ---- 配信側の警告(そのまま)----
     for key, msg in _d(facts.get("warnings")).items():
-        if key == "encoder" or (key == "follow" and facts.get("follow_waiting")):
+        if key == "encoder" or (key == "follow" and facts.get("follow_waiting")) or (key == "tunnel" and facts.get("tunnel_state") == "failed"):
             continue                                              # 上で、別の言い方で、出している(「待っています」・CPU への切り替え)
         add(_f(f"warn_{key}", "warn", str(msg)[:140], "", ""))
 

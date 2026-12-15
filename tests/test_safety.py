@@ -18,7 +18,36 @@ import engine  # noqa: E402
 
 FORBIDDEN = ["OpenProcess", "ReadProcessMemory", "WriteProcessMemory", "VirtualAllocEx", "VirtualProtectEx", "CreateRemoteThread",
              "SetWindowsHookEx", "SetWinEventHook", "SendInput", "keybd_event", "mouse_event", "DebugActiveProcess",
-             "NtReadVirtualMemory", "NtWriteVirtualMemory", "PROCESS_VM_", "QueueUserAPC", "SetThreadContext", "GetProcessById"]
+             "NtReadVirtualMemory", "NtWriteVirtualMemory", "PROCESS_VM_", "QueueUserAPC", "SetThreadContext", "GetProcessById",
+             # M9: レビューで足した名前(スレッド・ハンドルの操作、モジュールの列挙、ほかのウィンドウへのメッセージ、動的な読み込み)
+             "OpenThread", "SuspendThread", "ResumeThread", "DuplicateHandle", "NtOpenProcess", "ZwOpenProcess", "TerminateProcess",
+             "Module32First", "Thread32First", "EnumProcessModules", "NtQuerySystemInformation", "PostMessage", "SendMessage",
+             "SetForegroundWindow", "AttachThreadInput", "SetWindowDisplayAffinity", "LoadLibrary", "GetProcAddress",
+             "GetProcessesByName", "GetProcesses"]
+SKIP_DIRS = {"tests", "build", "dist", ".git", ".git-internal", "__pycache__", "venv", ".venv"}
+
+
+def project_py_files() -> list[Path]:
+    """M9: フォルダ直下だけでなく、サブフォルダ(tools など)の .py も調べる。テストと、ビルドの出力は除く。"""
+    return sorted(p for p in ROOT.rglob("*.py") if p.is_file() and not (set(p.relative_to(ROOT).parts[:-1]) & SKIP_DIRS))
+
+
+def _const_str(node) -> "str | None":
+    """文字列の定数と、定数どうしの + を、たたんだ値(getattr(k32, "Open" + "Process") のような書き方を見つける)。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _const_str(node.left), _const_str(node.right)
+        if a is not None and b is not None:
+            return a + b
+    if isinstance(node, ast.JoinedStr) and all(isinstance(v, ast.Constant) for v in node.values):
+        return "".join(str(v.value) for v in node.values)
+    return None
+
+
+def _forbidden_in(name: str) -> list[str]:
+    # 「OpenProcess」だけでなく、W/A 付きの「SendMessageW」なども当てる(名前の頭が一致し、残りが W か A だけ)
+    return [w for w in FORBIDDEN if name == w or (w.endswith("_") and name.startswith(w)) or name in (w + "W", w + "A")]
 
 
 def code_without_comments(text: str, line_comment: str) -> str:
@@ -36,16 +65,28 @@ class NoProcessTamperingTests(unittest.TestCase):
 
     def test_python_sources_do_not_use_process_tampering_or_handle_apis(self):
         # 文字列やコメント(説明文)ではなく、実際に呼び出す名前(変数・属性)だけをプロジェクト全 .py で調べる
-        py_files = sorted(p for p in ROOT.glob("*.py") if p.is_file())
+        py_files = project_py_files()
         self.assertGreaterEqual(len(py_files), 10)
+        self.assertTrue(any(p.parent.name == "tools" for p in py_files), "サブフォルダも調べること")
         for p in py_files:
             tree = ast.parse(p.read_text(encoding="utf-8"))
             used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-            bad = sorted(w for w in FORBIDDEN if any(u == w or (w.endswith("_") and u.startswith(w)) for u in used))
-            self.assertEqual(bad, [], p.name)
+            # 文字列で名前を渡す書き方(getattr・辞書・定数の連結)も見る。説明文の中の言葉は、名前の形(英数字だけ)でなければ、当てない
+            used |= {v.strip() for n in ast.walk(tree) if (v := _const_str(n)) is not None and re.fullmatch(r"\s*[A-Za-z_][A-Za-z0-9_]*\s*", v)}
+            bad = sorted({w for u in used for w in _forbidden_in(u)})
+            self.assertEqual(bad, [], p.relative_to(ROOT))
+
+    def test_the_scanner_catches_tricky_spellings(self):
+        tree = ast.parse('k = getattr(k32, "Open" + "Process")\nf = dll["SendMessageW"]\n')
+        found = {v for n in ast.walk(tree) if (v := _const_str(n)) is not None}
+        self.assertTrue(any(_forbidden_in(v) for v in found))
+        self.assertIn("SendMessage", _forbidden_in("SendMessageW"))
+        self.assertEqual(_forbidden_in("SendMessages"), [])
 
     def test_capture_helper_does_not_open_handles_to_other_processes(self):
-        self.assertEqual(self._scan(ROOT / "tools" / "proccap.cs", "//"), [])
+        # M9: コメントを削ると、文字列の中の // のあとを見落とす。コメントも含めて、全文を調べる
+        text = (ROOT / "tools" / "proccap.cs").read_text(encoding="utf-8")
+        self.assertEqual([w for w in FORBIDDEN if re.search(r"\b" + re.escape(w), text)], [])
 
     def test_scripts_do_not_touch_other_processes(self):
         for p in (ROOT / "scripts").glob("*.ps1"):

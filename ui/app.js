@@ -5,11 +5,11 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const TOKEN = $('meta[name="vs-token"]').content;
 
-const PRESET_NAMES = { recommended: 'おすすめ', compat: '互換性優先', quality: '高画質', custom: 'カスタム' };
+const PRESET_NAMES = { recommended: '標準(1080p)', compat: '互換性優先', quality: '高画質', custom: 'カスタム' };
 const PRESET_DESC = {
-  recommended: 'ほとんどの環境で無難な設定です。遅延が小さめです。視聴者 1 人あたり約 6Mbps を使います。',
-  compat: 'Quest や遅い回線、古い PC 向け。画質を抑えて、安定性を優先します。',
-  quality: '上り回線に余裕があるとき向け。60fps で、視聴者 1 人あたり約 16Mbps を使います。',
+  recommended: '1080p・30fps。遅延が小さめです。視聴者 1 人あたり約 6Mbps を使います。VRChat で映らないときは「互換性優先」に戻してください。',
+  compat: '720p・30fps。VRChat・Quest・遅い回線・古い PC でも映りやすい、最初の設定です。視聴者 1 人あたり約 3Mbps を使います。',
+  quality: '上り回線に余裕があるとき向け。60fps で、視聴者 1 人あたり約 16Mbps を使います。VRChat での再生は、まだ確認できていません。',
   custom: '下の項目を、自分で細かく決めます。',
 };
 
@@ -65,7 +65,7 @@ function scheduleSave() {
     try {
       const res = await api('/api/settings', { settings });
       if (res.settings) settings = { ...settings, ...res.settings };
-      else if (res.error && res._status !== 409) toast(res.error);          // 409 = 配信中(設定はロックされている。ここでは知らせない)
+      else if (res.error && res._status !== 409) toastErr(res.error);          // 409 = 配信中(設定はロックされている。ここでは知らせない)
     } catch { toast('設定を保存できませんでした'); }
   }, 250);
 }
@@ -304,6 +304,8 @@ function applyRoute() {
   const showBack = !wide && route !== 'home';
   $('#nav-back').hidden = !showBack;
   $('#nav-back-label').textContent = showBack ? (titleOf(prev || parentOf(route)) || '戻る') : '';
+  // WCAG 2.5.3: 読み上げの名前に、見えている文字を含める(音声操作で、見えている名前を言っても押せるように)
+  $('#nav-back').setAttribute('aria-label', showBack ? `${$('#nav-back-label').textContent} に戻る` : '戻る');
   $('#nav-settings').hidden = wide || route !== 'home';
   $('#nav-title').textContent = route === 'home' ? 'VRChat 画面配信' : titleOf(route);
   // サイドバー(広い画面)
@@ -341,16 +343,32 @@ document.addEventListener('keydown', e => {
   if (route !== 'home' && !isWide() && ((e.key === 'Escape' && !typing) || (e.altKey && e.key === 'ArrowLeft'))) { e.preventDefault(); goBack(); }
 });
 
-/** 操作の確認を、邪魔にならない短い表示(トースト)で伝える。 */
+/** 操作の確認を、邪魔にならない短い表示(トースト)で伝える。
+ *  失敗の知らせ(error)は、読み終わるまで消さない(長い文ほど長く出す)。閉じるボタンも付ける。 */
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, opts) {
+  const error = !!(opts && opts.error);
   const el = $('#toast');
+  const text = String(msg || '');
   el.hidden = false;
-  el.textContent = msg;
+  el.textContent = text;
+  el.classList.toggle('error', error);
+  el.setAttribute('role', error ? 'alert' : 'status');
+  if (error) {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'toast-close';
+    x.textContent = '×';
+    x.setAttribute('aria-label', 'この知らせを閉じる');
+    x.addEventListener('click', () => { clearTimeout(toastTimer); el.hidden = true; });
+    el.appendChild(x);
+  }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+  const ms = error ? Math.max(6000, text.length * 120) : Math.max(2200, Math.min(8000, text.length * 90));
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
+function toastErr(msg) { toast(msg, { error: true }); }
 
 /* ---------------- 描画 ---------------- */
 let prevPhase = 'idle';
@@ -360,6 +378,8 @@ function render() {
   const idle = phase === 'idle';
   const live = phase === 'live';
   if (phase !== prevPhase) {
+    // S9: 配信が自動で止まったら、どのページを見ていても、音とトーストで知らせる(VR の中でも気づけるように)
+    if (prevPhase === 'live' && idle && state.error) { playChime('warn'); toastErr(state.error); }
     if (!live) { dropHist = []; lastControlSeq = null; }          // 前の配信の、欠けの履歴・操作の通知を、次の配信に持ち越さない
     // 配信が始まったら、ホームのリンクを先頭に見せる(段階的開示)
     if (live || idle) { if (route === 'home') $('#main').scrollTop = 0; }
@@ -390,6 +410,8 @@ function renderIdle(phase) {
     err.hidden = true;
   }
   $('#idle-error-actions').hidden = err.hidden;
+  const homeNav = document.querySelector('.side-item[data-route="home"]');
+  if (homeNav) homeNav.classList.toggle('has-error', !err.hidden);
 
   const isTest = settings.source === 'test';
   $('#seg-source').hidden = isTest;
@@ -417,6 +439,12 @@ function renderIdle(phase) {
   $('#window-note').hidden = $('#field-window').hidden;
   $('#monitor-note').hidden = isTest || settings.source !== 'monitor';
   $('#phone-note').hidden = isTest || !isPhone;
+  // スマホのブラウザは、安全な接続(https)でないとカメラを使えない。開始する前に、公開の設定が要ることを知らせる
+  const pn = $('#phone-note');
+  if (!pn.dataset.base) pn.dataset.base = pn.textContent;
+  pn.textContent = settings.tunnel ? pn.dataset.base
+    : '「スマホ」を使うには、先に「公開」で「インターネットに公開」をオンにしてください(スマホのブラウザは、https の接続でないとカメラを使えません)。';
+  pn.classList.toggle('warn-text', !settings.tunnel);
   $('#source-group').hidden = ['#field-monitor', '#field-window', '#music-block'].every(id => $(id).hidden);
   setOptions($('#sel-monitor'), mons.map(m => ({ value: m.index, label: m.label })), settings.monitor_index);
 
@@ -499,9 +527,10 @@ function renderLive() {
     box.classList.add('ready');
     if (document.activeElement !== input) input.value = link.url || '';
     note.textContent = {
-      internet: 'VRChat の AVPro 対応のプレイヤーに貼り付けます。インターネット越しの友人も見られます。',
-      lan: 'VRChat の AVPro 対応のプレイヤーに貼り付けます。同じ LAN の人だけが見られます。',
-      local: 'VRChat の AVPro 対応のプレイヤーに貼り付けます。この PC でのみ見られます。',
+      // S11: 「貼る → 再生」の手順を、ここに書く
+      internet: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。インターネット越しの友人も見られます。',
+      lan: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。同じ LAN の人だけが見られます。',
+      local: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。この PC でのみ見られます。',
     }[link.scope];
     // 配信を始めて最初のリンクは、自動でコピーする(操作を減らすため)
     const sig = `${link.key}:${link.url}`;
@@ -524,6 +553,7 @@ function renderLive() {
   $('#viewer-note').hidden = link.scope === 'local' && !settings.rtsp_tunnel && !settings.topaz;
   const inline = $('#btn-copy-inline');
   inline.hidden = !!link.pending;
+  $('#btn-reveal-link').hidden = !!link.pending;
   inline.textContent = Date.now() < copiedUntil ? '✓ コピー済み' : 'コピー';
 
   // 音声(受動的な状態表示)
@@ -585,7 +615,7 @@ function renderLive() {
       meta.querySelector('.url').textContent = urls[k];
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'btn small'; b.textContent = 'コピー';
-      b.onclick = async () => { const r = await api('/api/copy', { key: k }); b.textContent = r.ok ? '✓ コピー済み' : '失敗'; if (r.ok) toast('リンクをコピーしました'); else toast(r.error || 'コピーできませんでした'); setTimeout(() => (b.textContent = 'コピー'), 1800); };
+      b.onclick = async () => { const r = await api('/api/copy', { key: k }); b.textContent = r.ok ? '✓ コピー済み' : '失敗'; if (r.ok) toast('リンクをコピーしました'); else toastErr(r.error || 'コピーできませんでした'); setTimeout(() => (b.textContent = 'コピー'), 1800); };
       row.append(meta, b);
       return row;
     }));
@@ -653,7 +683,7 @@ async function loadProfiles() {
 async function applyProfile(name) {
   const r = await api('/api/profiles/apply', { name });
   if (r.ok && r.settings) { settings = r.settings; toast(`「${name}」に切り替えました`); render(); }
-  else toast(r.error || '切り替えられませんでした');
+  else toastErr(r.error || '切り替えられませんでした');
 }
 function renderProfiles(phase) {
   const idle = phase === 'idle';
@@ -696,7 +726,7 @@ function renderProfiles(phase) {
         del.dataset.armed = ''; del.disabled = true;
         try {
           const r = await api('/api/profiles/delete', { name: p.name });
-          if (r.ok) { profileItems = r.items; render(); toast('削除しました'); } else toast(r.error || '削除できませんでした');
+          if (r.ok) { profileItems = r.items; render(); toast('削除しました'); } else toastErr(r.error || '削除できませんでした');
         } finally { del.disabled = false; del.textContent = '削除'; }
       };
       btns.append(use, del);
@@ -834,7 +864,7 @@ function sendBlackout() {
     try { r = await api('/api/blackout', { enabled: !!settings.blackout, rules: settings.blackout_rules || [] }); }
     catch { r = { ok: false, error: 'アプリと通信できませんでした' }; }
     finally { boInFlight--; }
-    if (!r.ok) toast(r.error || '保存できませんでした');
+    if (!r.ok) toastErr(r.error || '保存できませんでした');
     else if (r.usable === false && r.enabled) toast('この配信は、映像を差し替えられない方式なので、いまは使えません。次の配信から、使えます(「画面」は、自動で、切り替えられる方式になります)');
   }, 200);                                                    // 配信中でも、すぐ、反映される(サーバーが、その場で、確かめ直す)
 }
@@ -946,7 +976,7 @@ FX.forEach(([id, key, def, fmt]) => {
 $('#btn-fx-reset').addEventListener('click', () => { FX.forEach(([id, key, def]) => { settings[key] = def; }); scheduleSave(); render(); });
 $('#set-record').addEventListener('change', e => { settings.record = e.target.checked; scheduleSave(); render(); });
 $('#set-replay').addEventListener('change', e => { settings.replay_seconds = +e.target.value; scheduleSave(); render(); });
-$('#btn-open-videos').addEventListener('click', async () => { const r = await api('/api/open-videos', {}); if (!r.ok) toast(r.error || '開けませんでした'); });
+$('#btn-open-videos').addEventListener('click', async () => { const r = await api('/api/open-videos', {}); if (!r.ok) toastErr(r.error || '開けませんでした'); });
 
 // ホットキー: 欄を選んで、キーを押す
 const HK_NAMES = ['mute', 'hide', 'replay'];
@@ -1090,8 +1120,8 @@ function renderPhoneCam(st) {
     $('#phonecam-sub').textContent = isMain ? 'スマホのカメラ映像をメイン画面として配信しています（最初の 1 台に固定中）。' : 'スマホから映像を受信して小窓に重ねています（最初の 1 台に固定中）。';
   } else if (showQr) {
     const rem = Math.max(1, Math.ceil((phoneQrUntil - Date.now()) / 1000));
-    $('#phonecam-status').textContent = `スマホで QR を読み取ってください（あと ${rem} 秒）`;
-    $('#phonecam-sub').textContent = '※ 配信画面に QR が映り込まないようご注意ください。最初に接続した 1 台に固定されます（既定は外カメラ）。';
+    $('#phonecam-status').textContent = 'スマホで QR を読み取ってください';           // 毎秒変わる残り秒数は、読み上げの領域に入れない
+    $('#phonecam-sub').textContent = `あと ${rem} 秒で QR を隠します。※ 配信画面に QR が映り込まないようご注意ください。最初に接続した 1 台に固定されます（既定は外カメラ）。`;
   } else {
     $('#phonecam-status').textContent = 'スマホカメラ待機中（QR 非表示）';
     $('#phonecam-sub').textContent = '配信画面への映り込みを防ぐため QR を隠しています。「QRを表示」を押してスマホで読み取ってください。';
@@ -1135,7 +1165,7 @@ async function sendPip() {
       ? { hwnd: 0, camera: raw.slice(4), corner: $('#sel-pip-corner').value || 'br', size: +$('#sel-pip-size').value || 25 }
       : { hwnd: +raw || 0, camera: '', corner: $('#sel-pip-corner').value || 'br', size: +$('#sel-pip-size').value || 25 };
     const r = await api('/api/pip', body);
-    toast(r.ok ? r.msg : (r.error || '重ねられませんでした'));
+    toast(r.ok ? r.msg : (r.error || '重ねられませんでした'), { error: !r.ok });
   } finally {
     pipBusy = false;
     sels.forEach(s => { s.disabled = false; s.blur(); });
@@ -1144,17 +1174,19 @@ async function sendPip() {
 }
 ['#sel-pip-window', '#sel-pip-corner', '#sel-pip-size'].forEach(id => $(id).addEventListener('change', sendPip));
 $('#btn-phonecam-qr').addEventListener('click', () => {
-  phoneQrUntil = (Date.now() < phoneQrUntil) ? 0 : (Date.now() + 60000);
+  // 画面・ウィンドウを映している配信中は、QR が配信に映って先に読まれないよう、表示を短くする
+  const screenLive = state && state.phase === 'live' && (settings.source === 'monitor' || settings.source === 'window');
+  phoneQrUntil = (Date.now() < phoneQrUntil) ? 0 : (Date.now() + (screenLive ? 30000 : 60000));
   if (state) renderPhoneCam(state);
 });
 $('#btn-phonecam-copy').addEventListener('click', async () => {
   const r = await api('/api/copy', { key: 'phonecam' });
-  toast(r.ok ? 'スマホカメラ用 URL をコピーしました' : (r.error || 'コピーできませんでした'));
+  toast(r.ok ? 'スマホカメラ用 URL をコピーしました' : (r.error || 'コピーできませんでした'), { error: !r.ok });
 });
 $('#btn-phonecam-rotate').addEventListener('click', async () => {
   const r = await api('/api/phonecam/rotate', {});
   if (r.ok) { phoneQrUrl = ''; phoneQrUntil = 0; }
-  toast(r.ok ? r.msg : (r.error || 'QR を作り直せませんでした'));
+  toast(r.ok ? r.msg : (r.error || 'QR を作り直せませんでした'), { error: !r.ok });
   fastPoll();
 });
 let lastControlSeq = null;
@@ -1261,14 +1293,14 @@ function renderLiveControls(st) {
   mute.classList.toggle('is-muted', !!st.muted);
   mute.setAttribute('aria-pressed', String(!!st.muted));
   mute.querySelector('use').setAttribute('href', st.muted ? '#i-speaker-off' : '#i-speaker');
-  $('#btn-mute-label').textContent = st.muted ? 'ミュート中(解除する)' : 'ミュート';
+  $('#btn-mute-label').textContent = 'ミュート';                     // 状態は aria-pressed と色で伝える(文言まで変えると、読み上げが二重になる)
   const hide = $('#btn-hide');
   hide.hidden = !st.can_hide;                                                  // 映像を隠せるとき(ウィンドウ・切り替えられる画面)だけ出す(押せない理由を、探させない)
   hide.classList.toggle('is-hidden', !!st.hidden);
   hide.setAttribute('aria-pressed', String(!!st.hidden));
   hide.querySelector('use').setAttribute('href', st.hidden ? '#i-eye-off' : '#i-eye');
   const bo = st.blackout || {};
-  $('#btn-hide-label').textContent = st.hidden ? (bo.active ? '自動で隠し中' : '映像を隠し中(戻す)') : '映像を隠す';
+  $('#btn-hide-label').textContent = st.hidden && bo.active ? '自動で隠し中' : '映像を隠す';
   $('#blackout-warn').hidden = !bo.active;
   if (bo.active) $('#blackout-warn-msg').textContent = `見せたくないウィンドウ(${bo.label || 'ウィンドウ'})が開いているので、映像を隠しています。閉じると、自動で戻ります。`;
 
@@ -1367,7 +1399,7 @@ function renderAdvanced(phase) {
   $('#set-autolevel').checked = !!settings.audio_level;
   renderEq();
   $('#set-lowlatency').checked = settings.low_latency !== false;
-  $('#set-adaptive').checked = settings.adaptive_bitrate !== false;
+  $('#set-adaptive').checked = settings.adaptive_bitrate === true;
   if (!lowPrioBusy) $('#set-lowprio').checked = !!settings.low_priority;
   $('#set-lyrics').checked = settings.lyrics !== false;
   { const el = $('#set-music-source'); if (document.activeElement !== el) el.value = settings.music_source || 'auto'; }
@@ -1518,13 +1550,13 @@ $$('#seg-preset button').forEach(b => b.addEventListener('click', () => {
   settings.preset = b.dataset.preset;
   if (settings.preset === 'custom' && devices && devices.presets) {
     // カスタムに切り替えたとき、直前のプリセットの値を出発点にする
-    const prev = devices.presets[PRESET_PREV] || devices.presets.recommended;
+    const prev = devices.presets[PRESET_PREV] || devices.presets.compat;
     Object.assign(settings, { height: prev.height, fps: prev.fps, bitrate_kbps: prev.bitrate_kbps, segment: prev.segment, profile: prev.profile });
   }
   PRESET_PREV = settings.preset === 'custom' ? PRESET_PREV : settings.preset;
   scheduleSave(); render();
 }));
-let PRESET_PREV = 'recommended';
+let PRESET_PREV = 'compat';
 
 $('#sel-monitor').addEventListener('change', e => { settings.monitor_index = +e.target.value; scheduleSave(); });
 $('#set-monitor').addEventListener('change', e => { settings.monitor_index = +e.target.value; scheduleSave(); });
@@ -1553,7 +1585,7 @@ $('#set-audio').addEventListener('change', async e => {
     settings.audio_device = value; scheduleSave(); render();
   }
 });
-const openSound = async () => { const r = await api('/api/open-sound-settings', {}); if (!r.ok) toast(r.error || 'サウンドの設定を開けませんでした'); };
+const openSound = async () => { const r = await api('/api/open-sound-settings', {}); if (!r.ok) toastErr(r.error || 'サウンドの設定を開けませんでした'); };
 $('#btn-sound-settings').addEventListener('click', openSound);
 $('#btn-sound-settings2').addEventListener('click', openSound);
 $('#btn-exit-test').addEventListener('click', () => { settings.source = 'monitor'; scheduleSave(); render(); toast('テスト映像をやめました'); });
@@ -1565,7 +1597,7 @@ async function runDiagnosis() {
   diagBusy = true;
   try {
     const r = await api('/api/diagnose', {});
-    if (!r.ok && r.error) toast(r.error);
+    if (!r.ok && r.error) toastErr(r.error);
   } finally { diagBusy = false; }
   fastPoll();
 }
@@ -1583,7 +1615,7 @@ $('#sel-live-window').addEventListener('change', async e => {
   liveSwitching = true; sel.disabled = true;                // 切り替えている間は、選び直せない・表示を、元に戻さない
   try {
     const r = await api('/api/window', m[1] === 'm' ? { monitor: +m[2] } : { hwnd: +m[2] });
-    toast(r.ok ? r.msg : (r.error || '変えられませんでした'));
+    toast(r.ok ? r.msg : (r.error || '変えられませんでした'), { error: !r.ok });
   } finally {
     liveSwitching = false; sel.disabled = false; sel.blur();
     fastPoll();
@@ -1595,7 +1627,7 @@ $('#btn-live-window-auto').addEventListener('click', async () => {
   liveSwitching = true;
   try {
     const r = await api('/api/window', { hwnd: 0 });
-    toast(r.ok ? r.msg : (r.error || '戻せませんでした'));
+    toast(r.ok ? r.msg : (r.error || '戻せませんでした'), { error: !r.ok });
   } finally { liveSwitching = false; fastPoll(); }
 });
 $('#btn-retry-conn').addEventListener('click', () => { failures = 0; fastPoll(); });
@@ -1659,12 +1691,12 @@ $('#btn-app-check').addEventListener('click', async () => {
   $('#btn-app-check').disabled = true;
   $('#app-update-status').textContent = '新しいバージョンを確認しています…';
   const r = await api('/api/app-update/check', {});
-  if (!r.ok) toast(r.error || '確認できませんでした');
+  if (!r.ok) toastErr(r.error || '確認できませんでした');
   fastPoll();
 });
 async function applyAppUpdate() {
   const r = await api('/api/app-update/apply', {});
-  if (!r.ok) toast(r.error || '更新を始められませんでした');
+  if (!r.ok) toastErr(r.error || '更新を始められませんでした');
   else toast(r.msg || '更新を始めました');
   fastPoll();
 }
@@ -1798,7 +1830,7 @@ $('#set-tunnel').addEventListener('change', e => { settings.tunnel = e.target.ch
 $('#set-rtsp-tunnel').addEventListener('change', e => { settings.rtsp_tunnel = e.target.checked; scheduleSave(); render(); });
 $('#btn-speed').addEventListener('click', async () => {
   const r = await api('/api/speedtest', {});
-  if (!r.ok) toast(r.error || '測れませんでした');
+  if (!r.ok) toastErr(r.error || '測れませんでした');
   fastPoll();
 });
 $('#btn-speed-apply').addEventListener('click', () => {
@@ -1843,20 +1875,20 @@ $('#idle-file').addEventListener('change', async e => {
   const r = await fetch('/api/idle-image/upload', { method: 'POST', headers: { 'X-Token': TOKEN, 'Content-Type': f.type || 'application/octet-stream' }, body: f })
     .then(x => x.json().catch(() => ({}))).catch(() => ({}));
   if (r.ok) { toast('待機の画像を設定しました'); idleHas = null; await refreshIdleThumb(); }
-  else toast(r.error || '画像を設定できませんでした');
+  else toastErr(r.error || '画像を設定できませんでした');
 });
 $('#btn-idle-clear').addEventListener('click', async () => {
   const r = await api('/api/idle-image/clear', {});
   if (r.ok) { toast('黒に戻しました'); idleHas = null; await refreshIdleThumb(); }
-  else toast(r.error || '黒に戻せませんでした');
+  else toastErr(r.error || '黒に戻せませんでした');
 });
 $('#btn-copy-topaz').addEventListener('click', async () => {
   const r = await api('/api/copy', { key: 'topaz_rtsp' });
-  toast(r.ok ? 'TopazChat のリンクをコピーしました' : (r.error || 'コピーできませんでした'));
+  toast(r.ok ? 'TopazChat のリンクをコピーしました' : (r.error || 'コピーできませんでした'), { error: !r.ok });
 });
 $('#btn-copy-rtsp').addEventListener('click', async () => {
   const r = await api('/api/copy', { key: 'public_rtsp' });
-  toast(r.ok ? '低遅延リンクをコピーしました' : (r.error || 'コピーできませんでした'));
+  toast(r.ok ? '低遅延リンクをコピーしました' : (r.error || 'コピーできませんでした'), { error: !r.ok });
 });
 $('#set-lan').addEventListener('change', e => { settings.lan = e.target.checked; scheduleSave(); });
 $('#set-link-token').addEventListener('change', e => { settings.link_token = e.target.checked; scheduleSave(); });
@@ -1940,7 +1972,7 @@ async function sendWorld(body) {
   worldBusy = true;
   try {
     const r = await api('/api/world', body);
-    toast(r.ok ? r.msg : (r.error || '切り替えられませんでした'));
+    toast(r.ok ? r.msg : (r.error || '切り替えられませんでした'), { error: !r.ok });
     if (r.ok) Object.assign(settings, { world_watch: body.watch ?? settings.world_watch, world_autocopy: body.autocopy ?? settings.world_autocopy });
   } finally { worldBusy = false; fastPoll(); }
 }
@@ -1969,7 +2001,7 @@ $('#btn-rotate-link').addEventListener('click', async () => {
   rotateArmedUntil = 0; rotateBusy = true; renderRotate();
   try {
     const r = await api('/api/rotate-link', {});
-    toast(r.ok ? r.msg : (r.error || '作り直せませんでした'));
+    toast(r.ok ? r.msg : (r.error || '作り直せませんでした'), { error: !r.ok });
   } finally { rotateBusy = false; renderRotate(); fastPoll(); }
 });
 $('#set-height').addEventListener('change', e => { settings.height = +e.target.value; scheduleSave(); });
@@ -1991,7 +2023,7 @@ $('#btn-primary').addEventListener('click', async () => {
     if (!res.ok) {
       state.phase = 'idle';
       render();
-      toast(res.error || '配信を始められませんでした');
+      toastErr(res.error || '配信を始められませんでした');
     }
     fastPoll();
   } else if (phase === 'live') {
@@ -1999,6 +2031,17 @@ $('#btn-primary').addEventListener('click', async () => {
   }
 });
 $('#btn-copy-inline').addEventListener('click', copyMain);
+// リンクは既定で伏せる(画面配信に操作画面が映っても、視聴者に読まれないように)。表示は 10 秒で自動で伏せ直す
+let revealTimer = 0;
+function setLinkRevealed(on) {
+  const input = $('#link-main'), btn = $('#btn-reveal-link');
+  input.type = on ? 'text' : 'password';
+  btn.textContent = on ? '隠す' : '表示';
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  clearTimeout(revealTimer);
+  if (on) revealTimer = setTimeout(() => setLinkRevealed(false), 10000);
+}
+$('#btn-reveal-link').addEventListener('click', () => setLinkRevealed($('#link-main').type === 'password'));
 
 /** いま表示しているリンクをコピーする(下の主ボタンと、リンク欄のボタンの両方から使う)。 */
 async function copyMain() {
@@ -2006,7 +2049,7 @@ async function copyMain() {
   if (link.pending) return;
   const r = await api('/api/copy', { key: link.key });
   if (r.ok) { copiedUntil = Date.now() + 2500; toast('リンクをコピーしました'); }
-  else toast(r.error || 'コピーできませんでした');
+  else toastErr(r.error || 'コピーできませんでした');
   render();
 }
 $('#btn-secondary').addEventListener('click', async () => {
@@ -2111,10 +2154,15 @@ async function tick() {
     state = await api('/api/state');
     settings = { ...state.settings };
     forceSimpleSettings();
-    PRESET_PREV = settings.preset === 'custom' ? 'recommended' : settings.preset;
+    PRESET_PREV = settings.preset === 'custom' ? 'compat' : settings.preset;
     devices = await api('/api/devices');
     render();
     loadProfiles();
   } catch { /* tick が再試行する */ }
   tick();
 })();
+
+// S12: 配信中に、誤ってウィンドウを閉じると、見ている人全員の映像が切れる。閉じる前に確かめる
+window.addEventListener('beforeunload', e => {
+  if (state && state.phase === 'live') { e.preventDefault(); e.returnValue = ''; }
+});

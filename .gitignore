@@ -8,6 +8,7 @@ __pycache__/
 # 同梱の部品（第三者の実行ファイル。入手元と版は THIRD_PARTY_NOTICES.md を参照）
 bin/*
 !bin/FFMPEG_LICENSE.txt
+!bin/SHA256.txt
 
 # 内部の作業文書（個人のパス、未修正の弱点、作業の引き継ぎを含むため公開しない）
 CODE_REVIEW.md

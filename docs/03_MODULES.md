@@ -1,6 +1,7 @@
 # 03 モジュール一覧
 
-行数は、2026-11-29 時点(`engine.py` 5,155 / `server.py` 894 / `ui/app.js` 1,766 / `ui/index.html` 677 / `ui/app.css` 500)。
+行数は、2026-12-15 時点(`engine.py` 7,208 / `server.py` 974 / `ui/app.js` 2,168 / `ui/index.html` 775 / `ui/app.css` 516)。
+この一覧は、すべての機能を載せていない(`phonecam.py`・`app_updater.py`・`music_overlay.py`、音ずれ補正 `resync_av`、自動ビットレート、トンネルの死活、`MixFeeder`、`MusicCanvas` など)。**食い違うときは、コードを正とする。**
 
 | ファイル | 責務 | 主なもの |
 |---|---|---|

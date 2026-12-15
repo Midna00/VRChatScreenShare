@@ -364,16 +364,16 @@ class UxContractTests(unittest.TestCase):
         """仕様12: scheduleSave(409 以外)・コピー系・サウンド設定・待機の画像を黒に戻すの失敗時 toast を守る。"""
         save_fn = _extract_js_block(r"function scheduleSave\(", r"\n/\* ---------------- ユーティリティ")
         self.assertIn("!== 409", save_fn)
-        self.assertIn("toast(res.error)", save_fn)
-        self.assertRegex(save_fn, r"catch[\s\S]*?toast\(")
+        self.assertIn("toastErr(res.error)", save_fn)          # 失敗は、長く出す toastErr
+        self.assertRegex(save_fn, r"catch[\s\S]*?toast(?:Err)?\(")
 
         for pattern in (
-            r"const openSound\s*=[\s\S]*?if\s*\(!r\.ok\)\s*toast\(",
-            r"\$\('#btn-idle-clear'\)[\s\S]*?else\s+toast\(",
+            r"const openSound\s*=[\s\S]*?if\s*\(!r\.ok\)\s*toast(?:Err)?\(",
+            r"\$\('#btn-idle-clear'\)[\s\S]*?else\s+toast(?:Err)?\(",
             r"\$\('#btn-copy-topaz'\)[\s\S]*?コピーできませんでした",
             r"\$\('#btn-copy-rtsp'\)[\s\S]*?コピーできませんでした",
-            r"async function copyMain\(\)[\s\S]*?else\s+toast\(",
-            r"b\.onclick\s*=\s*async[\s\S]*?else\s+toast\(",
+            r"async function copyMain\(\)[\s\S]*?else\s+toast(?:Err)?\(",
+            r"b\.onclick\s*=\s*async[\s\S]*?else\s+toast(?:Err)?\(",
         ):
             self.assertRegex(JS, pattern)
 
