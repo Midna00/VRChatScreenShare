@@ -35,7 +35,8 @@ YouTube HD リンク機能のデータは `%LOCALAPPDATA%\VRChatScreenShare\yout
 ### プリセット(`PRESETS`)
 | 名前 | 高さ | fps | kbps | 区間 | プロファイル | 想定 |
 |---|---|---|---|---|---|---|
-| `recommended`(おすすめ) | 1080 | 30 | 6000 | 0.5 s | high | 通常 |
+| `auto`(自動) | 1080 | 30 | 6000 | 1.0 s | high | 配信中に `AUTO_LADDER`(1080p60 8000 / 1080p30 6000 / 720p30 3000 / 720p30 2000)を、PC の重さ(速さ・取り込みの飛ばし)で上下する(`AutoQuality`)。画面・ウィンドウの配信だけ。表は始めの段階 |
+| `recommended`(標準) | 1080 | 30 | 6000 | 1.0 s | high | 通常 |
 | `compat`(互換性) | 720 | 30 | 3000 | 1.0 s | main | Quest・遅い回線・**VRChat で映ることを確かめた形** |
 | `quality`(高画質) | 1080 | 60 | 16000 | 0.5 s | high | 上り回線に余裕があるとき |
 | 音楽モード(`MUSIC_VIDEO`) | 720 | 15 | 700 | 1.0 s | main | 固定 |

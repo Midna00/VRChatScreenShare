@@ -168,6 +168,74 @@ PRESETS: dict[str, dict[str, Any]] = {
     "quality": {"height": 1080, "fps": 60, "bitrate_kbps": 16000, "segment": 1.0, "profile": "high"},
 }
 
+# 画質の「自動」: 配信する PC の重さを見て、この段階を上下する(下ほど軽い)。始めは AUTO_START(1080p30)。
+AUTO_LADDER: list[dict[str, Any]] = [
+    {"height": 1080, "fps": 60, "bitrate_kbps": 8000, "segment": 1.0, "profile": "high"},
+    {"height": 1080, "fps": 30, "bitrate_kbps": 6000, "segment": 1.0, "profile": "high"},
+    {"height": 720, "fps": 30, "bitrate_kbps": 3000, "segment": 1.0, "profile": "main"},
+    {"height": 720, "fps": 30, "bitrate_kbps": 2000, "segment": 1.0, "profile": "main"},
+]
+AUTO_START = 1
+PRESETS["auto"] = AUTO_LADDER[AUTO_START]
+
+
+class AutoQuality:
+    """画質の「自動」の判断だけを行う(作り直しは Streamer)。変えるたびに見る人の映像が 1〜2 秒止まるので、慎重に動かす。
+    下げる: 圧縮が実時間に追いつかない(速さ < 0.85)か、取り込みのコマの飛ばしが 10 秒に 3 回以上、が 10 秒続いたとき。
+    上げる: 速さ >= 0.98 で飛ばしなし、が 2 分続いたとき。上げて 5 分以内に下げたら、30 分は上げない。"""
+    DOWN_AFTER, UP_AFTER, SETTLE, WINDOW = 10.0, 120.0, 20.0, 10.0
+    BOUNCE, HOLD_UP, DROPS_BAD = 300.0, 1800.0, 3
+
+    def __init__(self, level: int = AUTO_START, now: float = 0.0) -> None:
+        self.level = level
+        self.changed_at = now
+        self.up_at = -1e9
+        self.no_up_until = 0.0
+        self.bad_since: Optional[float] = None
+        self.good_since: Optional[float] = None
+        self._drops: deque[tuple[float, int]] = deque()
+
+    def feed(self, now: float, speed: Optional[float], drops_total: int) -> Optional[int]:
+        """いまの様子を渡す。段階を変えるべきときだけ、新しい段階を返す。"""
+        self._drops.append((now, drops_total))
+        while len(self._drops) > 1 and now - self._drops[0][0] > self.WINDOW:
+            self._drops.popleft()
+        if speed is None or now - self.changed_at < self.SETTLE:     # 変えた直後は、立ち上がりの乱れを見ない
+            self.bad_since = self.good_since = None
+            return None
+        recent = drops_total - self._drops[0][1]
+        if speed < 0.85 or recent >= self.DROPS_BAD:
+            self.good_since = None
+            self.bad_since = now if self.bad_since is None else self.bad_since
+            if now - self.bad_since >= self.DOWN_AFTER and self.level < len(AUTO_LADDER) - 1:
+                if now - self.up_at < self.BOUNCE:
+                    self.no_up_until = now + self.HOLD_UP
+                return self.level + 1
+        elif speed >= 0.98 and recent == 0:
+            self.bad_since = None
+            self.good_since = now if self.good_since is None else self.good_since
+            if now - self.good_since >= self.UP_AFTER and self.level > 0 and now >= self.no_up_until:
+                return self.level - 1
+        else:
+            self.bad_since = self.good_since = None
+        return None
+
+    def applied(self, level: int, now: float) -> None:
+        if level < self.level:
+            self.up_at = now
+        self.level = level
+        self.changed_at = now
+        self.bad_since = self.good_since = None
+        self._drops.clear()
+
+
+def auto_level_of(s: "Settings") -> Optional[int]:
+    """設定が、自動の段階のどれか(なければ None)。"""
+    for i, lv in enumerate(AUTO_LADDER):
+        if (s.height, s.fps, s.bitrate_kbps) == (lv["height"], lv["fps"], lv["bitrate_kbps"]):
+            return i
+    return None
+
 
 # 音楽モードの映像(ジャケット・ぼかし背景・多言語歌詞・波形)。動きが少ないので低いビットレートで十分。音声は別に 192kbps。
 MUSIC_VIDEO: dict[str, Any] = {"height": 720, "fps": 15, "bitrate_kbps": 1200, "segment": 1.0, "profile": "main"}
@@ -252,7 +320,7 @@ class Settings:
     window_hwnd: int = 0         # source == window のとき
     window_title: str = ""       # 表示・ログ用
     # S5: 既定は compat(720p)。1080p の組み合わせは、実機の VRChat(AVPro)で映らなかった例があり、確認が済むまで既定にしない(docs/12)
-    preset: str = "compat"  # recommended | compat | quality | custom
+    preset: str = "compat"  # compat | auto(PC の重さに合わせて自動) | recommended | quality | custom
     height: int = 1080           # 出力の高さ上限。0 = 元サイズ  (custom のとき有効)
     fps: int = 30                # (custom のとき有効)
     bitrate_kbps: int = 4000     # (custom のとき有効)
@@ -1632,6 +1700,8 @@ class WindowCapture:
         # 取り込みと送出の揺れを吸収する FIFO。GPU 100% の 1080p60 実測(15 秒): 2 枚 = 重複 55・飛ばし 57 回(かくかく)、
         # 4 枚 = 0・1 回。遅れは 60fps で最大 0.05 秒増えるだけ。
         self._q: deque[bytes] = deque(maxlen=4)
+        self.drops = 0                                    # 待ち行列があふれて、取り込んだ絵を捨てた回数(画質の「自動」が見る)
+        self._serving = False                             # 配信用の ffmpeg がつながっている間だけ、捨てた回数を数える
         self.proc: Optional[subprocess.Popen] = None
         self._pip_proc: Optional[subprocess.Popen] = None # PiP 専用の独立取り込み(主画面の 60fps を絶対に止めない)
         self._pip_gen = 0
@@ -2032,6 +2102,17 @@ class WindowCapture:
                     self._latest = self._idle
                 raise RuntimeError(f"取り込みを始められませんでした({e.__class__.__name__})") from e
 
+    def set_fps(self, fps: int) -> None:
+        """取り込みの fps を変える(画質の「自動」)。送り出す間隔は、次に配信用の ffmpeg がつながったときから変わる。"""
+        with self._ctl:
+            fps = max(1, int(fps))
+            if fps == self.fps or self._stop.is_set():
+                return
+            self.fps = fps
+            if self.proc is not None and not self.hold and not self.phone_main and (self.hwnd or self.monitor >= 0):
+                self._kill_proc()
+                self._launch()
+
     def retarget_monitor(self, idx: int, w: int, h: int) -> None:
         """映すものを、画面(ディスプレイ)に、取り替える(配信は、止まらない)。取り替えられなければ、RuntimeError。"""
         with self._ctl:
@@ -2104,6 +2185,8 @@ class WindowCapture:
                     self._latest = frame
                     q = getattr(self, "_q", None)
                     if q is not None:
+                        if len(q) == q.maxlen and self._serving:
+                            self.drops += 1
                         q.append(frame)
                     self.frames += 1
                     self.target_frames += 1
@@ -2234,6 +2317,7 @@ class WindowCapture:
                 pass
             step = 1.0 / self.fps
             nxt = time.monotonic()
+            self._serving = True
             try:
                 while not self._stop.is_set():
                     with self._lock:
@@ -2250,6 +2334,7 @@ class WindowCapture:
             except OSError:
                 pass
             finally:
+                self._serving = False
                 try:
                     conn.close()
                 except OSError:
@@ -4154,6 +4239,7 @@ class Streamer:
                 "av_sync": {"drift_ms": self._av_drift_ms, "resyncs": self._av_resyncs, "busy": self._resync_busy},
                 "adaptive": {"on": bool(self.settings and self.settings.adaptive_bitrate and self.settings.source not in ("music", "test")),
                              "base_kbps": self._adaptive_base_kbps, "current_kbps": self._adaptive_cur_kbps, "step": self._adaptive_step},
+                "auto_quality": self._auto_view(),
                 "tunnel_event": {"seq": self._tunnel_event_seq, "kind": self._tunnel_event_kind},
                 "rtsp_tunnel": {"state": self.rtsp_state, "changes": self._rt_changes,
                                 "expires_in": max(0, int(self._rt_expires - time.time())) if self._rt_expires else 0},
@@ -5531,6 +5617,7 @@ class Streamer:
         self._adaptive_good_since = 0.0
         self._adaptive_last_change = time.monotonic()
         self._adaptive_busy = False
+        self._auto = AutoQuality(AUTO_START, time.monotonic()) if (req.preset == "auto" and s.source in ("monitor", "window")) else None
         self._tunnel_probe_at = time.monotonic()
         self._tunnel_probe_fails = 0
         self._tunnel_probing = False
@@ -6757,6 +6844,10 @@ class Streamer:
             except Exception:  # noqa: BLE001
                 self._throttled_exception("watch8", "自動ビットレート調整で例外")
             try:
+                self._watch_auto_quality(gen, speed)
+            except Exception:  # noqa: BLE001
+                self._throttled_exception("watch8b", "画質の自動調整で例外")
+            try:
                 self._watch_audio_device()
             except Exception:  # noqa: BLE001
                 self._throttled_exception("audio_device", "音声デバイスの監視で例外")
@@ -6835,7 +6926,7 @@ class Streamer:
         """継続的な高負荷(15 秒連続 speed < 0.78)でビットレートを自動で下げ、3 分以上安定したら元へ戻す。
         一時的なゲームロード等の瞬断で ffmpeg を再起動して VRChat プレイヤーを止めないよう慎重に判定する。"""
         s = self.settings
-        if not s or not s.adaptive_bitrate or s.source in ("music", "test") or self._gen != gen or self.phase != "live":
+        if not s or not s.adaptive_bitrate or s.preset == "auto" or s.source in ("music", "test") or self._gen != gen or self.phase != "live":
             return
         if self._resync_busy or self._adaptive_busy or self._ffmpeg_ctx is None or speed is None:
             return
@@ -6867,6 +6958,82 @@ class Streamer:
         else:
             self._adaptive_bad_since = 0.0
             self._adaptive_good_since = 0.0
+
+    def _watch_auto_quality(self, gen: int, speed: Optional[float]) -> None:
+        """画質の「自動」: 重さを見て段階を上下する。ほかの作り直しで段階がずれたら、そちらに合わせる。"""
+        aq = getattr(self, "_auto", None)
+        ctx = self._ffmpeg_ctx
+        if aq is None or ctx is None or self._gen != gen or self.phase != "live" or self._resync_busy or self._adaptive_busy:
+            return
+        now = time.monotonic()
+        wc = self._wincap
+        cur = auto_level_of(ctx[1])
+        if cur is not None and cur != aq.level:
+            aq.applied(cur, now)
+        if wc is not None and wc.fps != ctx[1].fps:
+            wc.set_fps(ctx[1].fps)                           # 取り込みと圧縮の fps を、そろえ直す
+        nxt = aq.feed(now, speed, wc.drops if wc is not None else 0)
+        if nxt is not None:
+            self._adaptive_busy = True
+            threading.Thread(target=self._apply_auto_quality, args=(gen, nxt), daemon=True).start()
+
+    def _apply_auto_quality(self, gen: int, level: int) -> bool:
+        try:
+            with self._audio_lock:
+                ctx = self._ffmpeg_ctx
+                aq = getattr(self, "_auto", None)
+                if self.phase != "live" or self._gen != gen or ctx is None or self._resync_busy or aq is None:
+                    return False
+                ffmpeg, s_ctx, enc, info_ctx = ctx
+                if isinstance(self._feeder, MixFeeder) and isinstance(info_ctx, dict):
+                    info_ctx = dict(info_ctx)
+                    info_ctx["gains"] = {k: {"vol": v[0], "mute": v[1]} for k, v in self._feeder.gains.items()}
+                lv = AUTO_LADDER[level]
+                s_new = replace(s_ctx, **lv)
+                label = f"{lv['height']}p・{lv['fps']}fps"
+                down = level > aq.level
+                action = "下げています" if down else "上げています"
+                self._resync_busy = True
+                self.warnings["restart"] = f"PC の重さに合わせて、画質を {label} に{action}…(1〜2 秒)"
+                self._log(f"画質の自動調整: {label}・{lv['bitrate_kbps'] / 1000:.1f} Mbps に{'下げ' if down else '上げ'}ます")
+                wc = self._wincap
+                ok = False
+                try:
+                    self._kill_ffmpeg()
+                    if self._proxy is not None:
+                        self._proxy._cookie = ""
+                    if wc is not None:
+                        wc.set_fps(lv["fps"])
+                    time.sleep(0.5)
+                    nf = self._spawn_ffmpeg(ffmpeg, s_new, enc, info_ctx)
+                    if self._gen != gen or self.phase != "live":
+                        self._kill_ffmpeg()
+                        return False
+                    time.sleep(0.8)
+                    ok = nf.poll() is None and self._wait_hls_ready(nf, timeout=6.0)
+                except Cancelled:
+                    return False
+                finally:
+                    self._resync_busy = False
+                    self.warnings.pop("restart", None)
+                if ok:
+                    self._ffmpeg_ctx = (ffmpeg, s_new, enc, info_ctx)
+                    aq.applied(level, time.monotonic())
+                else:
+                    if wc is not None:
+                        wc.set_fps(s_ctx.fps)
+                    aq.applied(aq.level, time.monotonic())        # 失敗: 段階はそのまま(しばらく様子を見る)
+                    self._log("画質の自動調整に失敗したため、元の画質のままにします")
+                return ok
+        finally:
+            self._adaptive_busy = False
+
+    def _auto_view(self) -> dict:
+        aq = getattr(self, "_auto", None)
+        if aq is None or self.phase != "live":
+            return {"on": False}
+        lv = AUTO_LADDER[aq.level]
+        return {"on": True, "level": aq.level, "height": lv["height"], "fps": lv["fps"], "kbps": lv["bitrate_kbps"]}
 
     def _apply_adaptive_bitrate(self, gen: int, new_step: int, new_kbps: int) -> bool:
         try:

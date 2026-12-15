@@ -5,12 +5,13 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const TOKEN = $('meta[name="vs-token"]').content;
 
-const PRESET_NAMES = { recommended: '標準(1080p)', compat: '互換性優先', quality: '高画質', custom: 'カスタム' };
+const PRESET_NAMES = { auto: '自動', recommended: '標準(1080p)', compat: '互換性優先', quality: '高画質', custom: 'カスタム' };
 const PRESET_DESC = {
   recommended: '1080p・30fps。遅延が小さめです。視聴者 1 人あたり約 6Mbps を使います。VRChat で映らないときは「互換性優先」に戻してください。',
   compat: '720p・30fps。VRChat・Quest・遅い回線・古い PC でも映りやすい、最初の設定です。視聴者 1 人あたり約 3Mbps を使います。',
   quality: '上り回線に余裕があるとき向け。60fps で、視聴者 1 人あたり約 16Mbps を使います。VRChat での再生は、まだ確認できていません。',
   custom: '下の項目を、自分で細かく決めます。',
+  auto: '配信中の PC の重さを見て、1080p・60fps 〜 720p・30fps の間で、自動で上げ下げします(1080p・30fps から始めます)。変えるときに、見る人の映像が 1〜2 秒止まります。VRChat で映らないときは「互換性優先」にしてください。',
 };
 
 /** 画質の目安。画質は「1 画素・1 フレームあたりのビットレート」で決まる(fps を 2 倍にすると、同じ画質には約 2 倍が必要)。 */
@@ -465,7 +466,8 @@ function renderIdle(phase) {
   $('#btn-refresh-windows').hidden = $('#field-window').hidden;
   $('#window-blocked-note').hidden = !(!isTest && settings.source === 'window' && !settings.window_hwnd && !canWaitForWindow());      // 選択を直したあとで、判断する
 
-  const q = settings.preset === 'custom' ? `カスタム · ${qualityShort('custom')}` : `${PRESET_NAMES[settings.preset]} · ${qualityShort(settings.preset)}`;
+  const q = settings.preset === 'custom' ? `カスタム · ${qualityShort('custom')}` : settings.preset === 'auto' ? '自動 · PC の重さに合わせる'
+    : `${PRESET_NAMES[settings.preset]} · ${qualityShort(settings.preset)}`;
   $('#sum-quality-label').textContent = isMusic ? '映像' : '画質';
   $('#sum-quality').textContent = isMusic ? 'ジャケット・曲名・歌詞(約 1.2Mbps)' : q;
   $('#sum-audio').textContent = audioLabel(settings.audio_device);
@@ -1272,6 +1274,8 @@ function renderLiveControls(st) {
   if (perf.cpu_pct != null) bits.push(`配信の CPU ${perf.cpu_pct}%`);
   const adp = st.adaptive || {};
   if (adp.on && adp.step > 0 && adp.current_kbps) bits.push(`自動調整 ${(adp.current_kbps / 1000).toFixed(1)}Mbps`);
+  const aq = st.auto_quality || {};
+  if (aq.on) bits.unshift(`画質 自動(いま ${aq.height}p · ${aq.fps}fps)`);
   const detail = bits.join(' · ');
   // 数字の羅列ではなく、「順調か・どうすればよいか」を先に見せる(数字は、その下に)
   const now = Date.now();
@@ -1284,7 +1288,7 @@ function renderLiveControls(st) {
     const settled = (st.elapsed || 0) > 15;                        // 始めの数秒は、速度が低く出るので、見ない
     if (settled && ((Number.isFinite(speed) && speed < 0.92) || recentDrop >= 30)) {
       level = 'warn'; head = '映像が少し重くなっています';
-      sub = `${detail}。「画質」を下げると、軽くなります(次の配信から)。`;
+      sub = aq.on ? `${detail}。重さが続くと、自動で画質を下げます。` : `${detail}。「画質」を下げると、軽くなります(次の配信から)。`;
     } else { level = 'ok'; head = '映像は順調です'; sub = detail; }
   }
   $('#live-health').dataset.level = level;
@@ -1385,7 +1389,7 @@ function renderAdvanced(phase) {
   $$('.lock-note').forEach(el => { el.hidden = !locked; });                  // 配信中に変えられないページには、理由を出す
   $$('#seg-preset [data-desc]').forEach(el => {
     const k = el.dataset.desc;
-    el.textContent = k === 'custom' ? PRESET_DESC.custom : `${PRESET_DESC[k]}(${qualityText(k)})`;
+    el.textContent = (k === 'custom' || k === 'auto') ? PRESET_DESC[k] : `${PRESET_DESC[k]}(${qualityText(k)})`;
   });
 
   $('#music-quality-note').hidden = settings.source !== 'music';
@@ -1401,6 +1405,7 @@ function renderAdvanced(phase) {
     set('#set-height', settings.height); set('#set-fps', settings.fps); set('#set-bitrate', settings.bitrate_kbps);
     set('#set-profile', settings.profile);
   }
+  $('#set-adaptive').closest('label').hidden = settings.preset === 'auto';   // 自動は、ビットレートも含めて自分で変える
 
   const mons = devices ? devices.monitors : [];
   setOptions($('#set-monitor'), mons.length ? mons.map(m => ({ value: m.index, label: m.label })) : [{ value: 0, label: '確認しています…' }], settings.monitor_index);
