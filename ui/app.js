@@ -1233,32 +1233,33 @@ function renderDiagnosis() {
   const sig = JSON.stringify(findings);
   if (list.dataset.sig === sig) return;
   list.dataset.sig = sig;
-  list.replaceChildren(...findings.map(f => {
-    const row = document.createElement('div');
-    row.className = 'cell finding';
-    row.dataset.level = f.level;
-    const mark = document.createElement('span');
-    mark.className = 'f-mark'; mark.setAttribute('aria-hidden', 'true'); mark.textContent = FINDING_MARK[f.level] || '';
-    const levelName = { bad: '原因の候補', warn: '確認してください', info: '参考', ok: '問題なし' }[f.level] || '';
-    const sr = document.createElement('span');
-    sr.className = 'sr-only'; sr.textContent = `${levelName}: `;                // 色と記号が、見えなくても、重さが伝わるように
-    const text = document.createElement('span');
-    text.className = 'cell-text';
-    const title = document.createElement('span');
-    title.className = 'cell-label'; title.textContent = f.title;
-    title.prepend(sr);
-    text.append(title);
-    if (f.detail) { const s = document.createElement('span'); s.className = 'cell-sub'; s.textContent = f.detail; text.append(s); }
-    if (f.fix) { const s = document.createElement('span'); s.className = 'cell-sub fix'; s.textContent = `→ ${f.fix}`; text.append(s); }
-    row.append(mark, text);
-    if (f.page && SETTING_PAGES.includes(f.page)) {
-      const a = document.createElement('a');
-      a.className = 'btn small tint'; a.href = `#/settings/${f.page}`; a.textContent = '開く';
-      a.setAttribute('aria-label', `${f.title}: 設定を開く`);
-      row.append(a);
-    }
-    return row;
-  }));
+  list.replaceChildren(...findings.map(findingRow));
+}
+function findingRow(f) {
+  const row = document.createElement('div');
+  row.className = 'cell finding';
+  row.dataset.level = f.level;
+  const mark = document.createElement('span');
+  mark.className = 'f-mark'; mark.setAttribute('aria-hidden', 'true'); mark.textContent = FINDING_MARK[f.level] || '';
+  const levelName = { bad: '原因の候補', warn: '確認してください', info: '参考', ok: '問題なし' }[f.level] || '';
+  const sr = document.createElement('span');
+  sr.className = 'sr-only'; sr.textContent = `${levelName}: `;                // 色と記号が、見えなくても、重さが伝わるように
+  const text = document.createElement('span');
+  text.className = 'cell-text';
+  const title = document.createElement('span');
+  title.className = 'cell-label'; title.textContent = f.title;
+  title.prepend(sr);
+  text.append(title);
+  if (f.detail) { const s = document.createElement('span'); s.className = 'cell-sub'; s.textContent = f.detail; text.append(s); }
+  if (f.fix) { const s = document.createElement('span'); s.className = 'cell-sub fix'; s.textContent = `→ ${f.fix}`; text.append(s); }
+  row.append(mark, text);
+  if (f.page && SETTING_PAGES.includes(f.page)) {
+    const a = document.createElement('a');
+    a.className = 'btn small tint'; a.href = `#/settings/${f.page}`; a.textContent = '開く';
+    a.setAttribute('aria-label', `${f.title}: 設定を開く`);
+    row.append(a);
+  }
+  return row;
 }
 function renderLiveControls(st) {
   const live = st.phase === 'live';
@@ -1276,6 +1277,8 @@ function renderLiveControls(st) {
   if (adp.on && adp.step > 0 && adp.current_kbps) bits.push(`自動調整 ${(adp.current_kbps / 1000).toFixed(1)}Mbps`);
   const aq = st.auto_quality || {};
   if (aq.on) bits.unshift(`画質 自動(いま ${aq.height}p · ${aq.fps}fps)`);
+  const pl = st.perf_last;                                    // 見る人 1 人ごとに、同じ量の上りを使う(回線が原因かを、その場で気づけるように)
+  if (pl && pl.viewers > 0) bits.push(`見る人 約 ${pl.viewers} 人 · 上り ${pl.up_mbps}Mbps`);
   const detail = bits.join(' · ');
   // 数字の羅列ではなく、「順調か・どうすればよいか」を先に見せる(数字は、その下に)
   const now = Date.now();
@@ -2120,6 +2123,53 @@ $('#btn-secondary').addEventListener('click', async () => {
   fastPoll();
 });
 $('#btn-selftest').addEventListener('click', async () => { await api('/api/selftest', {}); fastPoll(); });
+/* ---------------- 診断レポート(重い・送れないとき)---------------- */
+$('#btn-stutter').addEventListener('click', async () => {             // カクついた瞬間の印(そのときの記録を残す)
+  const b = $('#btn-stutter');
+  b.disabled = true;
+  try {
+    const r = await api('/api/stutter', {});
+    if (r.ok) toast(r.msg); else toastErr(r.error || '記録できませんでした');
+  } catch (e) {
+    toastErr('記録できませんでした');
+  } finally {
+    setTimeout(() => { b.disabled = false; }, 3000);                 // 押しすぎを防ぐ(記録は、3 秒より短い間隔では残らない)
+  }
+});
+let reportBusy = false;
+$('#btn-report').addEventListener('click', async () => {
+  if (reportBusy) return;
+  reportBusy = true;
+  const b = $('#btn-report');
+  b.disabled = true; b.textContent = '作っています…';
+  $('#report-status').textContent = state && state.phase === 'idle' ? '作っています(圧縮の速さを試すので、10 秒ほどかかります)…' : '作っています…';
+  try {
+    const r = await api('/api/report', {});
+    if (!r.ok) { $('#report-status').textContent = '作れませんでした'; toastErr(r.error || '作れませんでした'); return; }
+    const fs = r.findings || [];
+    $('#report-status').textContent = 'できました。いちばん上が、原因の見立てです';
+    $('#report-list').replaceChildren(...fs.map(findingRow));
+    $('#report-text').textContent = r.text || '';
+    $('#report-send').hidden = false;
+    $('#report-full').hidden = false;
+  } finally {
+    reportBusy = false; b.disabled = false; b.textContent = 'もう一度作る';
+  }
+});
+$('#btn-report-copy').addEventListener('click', async () => {
+  const b = $('#btn-report-copy');
+  try { await navigator.clipboard.writeText($('#report-text').textContent); b.textContent = '✓ コピー済み'; } catch { b.textContent = '失敗'; toast('コピーできませんでした'); }
+  setTimeout(() => (b.textContent = 'コピー'), 1800);
+});
+$('#btn-report-save').addEventListener('click', async () => {
+  const r = await api('/api/report/save', {});
+  if (r.ok) toast(r.msg); else toastErr(r.error || '保存できませんでした');
+});
+$('#btn-report-github').addEventListener('click', async () => {
+  const r = await api('/api/report/github', {});
+  if (r.ok) toast('ブラウザーで、報告ページを開きました。保存したファイルを添えて、「Create」を押してください'); else toastErr(r.error || '開けませんでした');
+});
+
 $('#btn-copylog').addEventListener('click', async () => {
   const b = $('#btn-copylog');
   try { await navigator.clipboard.writeText((state.logs || []).join('\n')); b.textContent = '✓ コピー済み'; } catch { b.textContent = '失敗'; toast('ログをコピーできませんでした'); }

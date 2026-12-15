@@ -14,7 +14,8 @@
 | `profiles.py` | 設定セット(名前をつけた設定の保存・適用・削除) | |
 | `recorder.py` / `relay.py` | 録画・リプレイバッファの ffmpeg の組み立てと、見守り | |
 | `topaz.py` / `pinggy.py` | TopazChat への送信 / Pinggy の ssh トンネル(コマンド・鍵の固定・出力の解釈) | |
-| `speedtest.py` | 回線テスト(Cloudflare の速度テスト窓口。約 60 MB) → おすすめの画質 | |
+| `speedtest.py` | 回線テスト(Cloudflare の速度テスト窓口。約 60 MB) → おすすめの画質・見られる人数の目安 | |
+| `report.py` | 診断レポート。**純粋な判定** `analyze(facts)` / 30 秒の記録 1 行の見立て `why(p)`、`性能:` の行の読み書き、PC の構成・負荷(PDH)、個人の情報を消す `scrub`、GitHub の報告ページの URL | `analyze`, `why`, `format_perf`, `parse_perf`, `system_info`, `SystemLoad`, `scrub`, `issue_url` |
 | `selftest.py` | 接続テスト(サーバー・VRChat と同じ手順・インターネットからの接続) | |
 | `idleimage.py` | 待機の画像の検査と、安全な PNG への作り直し | |
 | `hotkey.py` | グローバルホットキー(ミュート・隠す・リプレイ) | |

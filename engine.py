@@ -47,6 +47,7 @@ import phonecam
 import pinggy
 import recorder
 import relay
+import report
 import topaz
 import updater
 import vrcworld
@@ -697,6 +698,25 @@ def find_ffmpeg() -> Optional[str]:
         if Path(cand).exists():
             return cand
     return None
+
+
+def ffmpeg_encodes(ffmpeg: str, enc: str) -> bool:
+    """この ffmpeg で、試しの映像を 1 秒、実際に圧縮できるか(部品の更新版が壊れているのか、ほかの原因かを見分ける)。"""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                            "-t", "1", "-pix_fmt", "yuv420p", *_encoder_args(enc, 1000, 1.0, "main"), "-f", "null", "-"],
+                           capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def should_roll_back_ffmpeg(last_error: str, ffmpeg: str, enc: str, encodes: Callable[[str, str], bool] = ffmpeg_encodes) -> bool:
+    """配信を始められなかったとき、更新した ffmpeg を「使わない」にするか。画面・ウィンドウの問題や、
+    ffmpeg 自体は圧縮できる(ほかに原因がある)ときは、戻さない(戻すと、正しい更新が無効になり、元にも戻らない)。"""
+    if "ウィンドウ" in last_error or "画面" in last_error:
+        return False
+    return not encodes(ffmpeg, enc)
 
 
 def _run(args: list[str], timeout: float = 15) -> str:
@@ -3688,6 +3708,8 @@ class HlsProxy:
         # S8: 同じ区間(セグメント)を視聴者の数だけ配信サーバーから取り直さない(上りは視聴者数ぶん要るが、処理と遅れを減らす)
         self._cache: dict[str, tuple[float, int, str, list[tuple[str, str]], bytes]] = {}
         self._cache_lock = threading.Lock()
+        self.sent_bytes = 0                         # 診断レポート用: 見る人へ返した量(バイト)と、区間(再生リスト以外)の要求の数
+        self.seg_reqs = 0
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -3916,6 +3938,7 @@ class HlsProxy:
             path = base + "?cookieCheck=1"
         hit = self._cache_get(path)
         if hit is not None:
+            self._count(path, hit[0], hit[3], head)
             self._reply(h, hit[0], hit[3], hit[1], hit[2], head)
             return
         for _ in range(2):
@@ -3950,6 +3973,7 @@ class HlsProxy:
                     pass                                   # 書き換えられなければ、元のまま
             if status == 200:
                 self._cache_put(path, status, ctype, extra, body)
+            self._count(path, status, body, head)
             self._reply(h, status, body, ctype, extra, head)
             return
         self._reply(h, 502, b"session error", head=head)
@@ -3961,6 +3985,15 @@ class HlsProxy:
     def _cache_clear(self) -> None:
         with self._cache_lock:
             self._cache.clear()
+
+    def _count(self, path: str, status: int, body: bytes, head: bool) -> None:
+        """診断レポート用: 見る人へ返した量と、区間の要求の数(見る人の数の目安になる)。"""
+        if status != 200 or head:
+            return
+        with self._cache_lock:
+            self.sent_bytes += len(body)
+            if not path.split("?")[0].endswith(".m3u8"):
+                self.seg_reqs += 1
 
     def _cache_get(self, key: str) -> Optional[tuple[int, str, list[tuple[str, str]], bytes]]:
         now = time.monotonic()
@@ -4125,6 +4158,11 @@ class Streamer:
         self._cpu_last: dict = {}          # pid -> (CPU 秒)。配信用のプロセスが使った CPU の割合を出すため
         self._cpu_at = 0.0
         self._cpu_pct: Optional[float] = None
+        self._sysload: Optional[report.SystemLoad] = None   # 診断レポート用(PC 全体の CPU・GPU)。最初の配信で作る
+        self._perf_acc: Optional[dict] = None
+        self._perf_sample_at = 0.0
+        self._perf_last: Optional[dict] = None             # 最新の 30 秒の、見る人の数と上り(画面の「映像の状態」に出す)
+        self._perf_lock = threading.Lock()                # 監視のループと、「カクついた」の両方から呼ばれる
         self._link_token = ""              # 視聴リンクの合言葉(配信ごとに作る。空なら、合言葉なし)
         self._phone_token = ""             # スマホカメラ(QR)用の独立トークン(視聴リンクとは別)
         self._link_lock = threading.Lock()
@@ -4240,6 +4278,7 @@ class Streamer:
                 "adaptive": {"on": bool(self.settings and self.settings.adaptive_bitrate and self.settings.source not in ("music", "test")),
                              "base_kbps": self._adaptive_base_kbps, "current_kbps": self._adaptive_cur_kbps, "step": self._adaptive_step},
                 "auto_quality": self._auto_view(),
+                "perf_last": self._perf_last if self.phase == "live" else None,
                 "tunnel_event": {"seq": self._tunnel_event_seq, "kind": self._tunnel_event_kind},
                 "rtsp_tunnel": {"state": self.rtsp_state, "changes": self._rt_changes,
                                 "expires_in": max(0, int(self._rt_expires - time.time())) if self._rt_expires else 0},
@@ -5493,6 +5532,15 @@ class Streamer:
         """「画面」を、配信中にウィンドウへも切り替えられる形(ウィンドウ配信と同じ中継)で、始める。使えなければ、従来の方式のまま(切り替えは、できない)。"""
         try:
             mw, mh = monitor_size(ffmpeg, s.monitor_index)
+        except (RuntimeError, OSError) as e:
+            if "見つかりません" in str(e):
+                # 従来の方式も同じ取り込み(ddagrab)なので、逃げても映せない(しかも「部品が悪い」と取り違える)。ここで、はっきり知らせる
+                raise RuntimeError(f"選んだ画面(ディスプレイ {s.monitor_index + 1})が見つからないか、画面を取り込めません。"
+                                   "PC の画面がロックされている間も、取り込めません。モニターの電源とつなぎ方を確かめるか、「映像」で画面を選び直してください。") from e
+            mw = mh = 0
+        try:
+            if not mw:
+                raise RuntimeError("画面の大きさを読めません")
             canvas = window_output_size(mw, mh, s.height)
             wc = WindowCapture(ffmpeg, 0, s.fps, s.height, canvas, self._render_idle(ffmpeg, canvas), monitor=s.monitor_index, monitor_dim=(mw, mh),
                                show_cursor=s.show_cursor)
@@ -5618,6 +5666,8 @@ class Streamer:
         self._adaptive_last_change = time.monotonic()
         self._adaptive_busy = False
         self._auto = AutoQuality(AUTO_START, time.monotonic()) if (req.preset == "auto" and s.source in ("monitor", "window")) else None
+        self._perf_acc = None                              # 性能の記録は、配信ごとに数え直す
+        self._perf_last = None
         self._tunnel_probe_at = time.monotonic()
         self._tunnel_probe_fails = 0
         self._tunnel_probing = False
@@ -5751,7 +5801,7 @@ class Streamer:
             if "ウィンドウ" in last_error or "画面を取り込め" in last_error:
                 break  # エンコーダを変えても直らない
         if f is None:
-            if get_updater().active_dir("ffmpeg") and "ウィンドウ" not in last_error and "画面を取り込め" not in last_error:
+            if get_updater().active_dir("ffmpeg") and should_roll_back_ffmpeg(last_error, ffmpeg, candidates[0]):
                 get_updater().mark_bad("ffmpeg")        # 更新した FFmpeg では、どのエンコーダも動かなかった: 元に戻す
                 last_error = "更新した部品が動かなかったため、元の版に戻しました。もう一度、始めてください。 " + last_error
             raise RuntimeError(last_error or "配信を開始できませんでした。")
@@ -6744,6 +6794,67 @@ class Streamer:
         self._log("音声デバイスが使えなくなったため、取り直します")
         threading.Thread(target=self.change_audio, args=(AUTO_AUDIO,), daemon=True).start()
 
+    PERF_SAMPLE_SEC = 5.0
+    PERF_LOG_SEC = 30.0
+
+    def _perf_tick(self, speed: Optional[float], flush: bool = False) -> None:
+        """診断レポート用: 5 秒ごとに、速さ・CPU・GPU・上りを測り、30 秒ごとに「性能:」の 1 行をログに残す(report.format_perf)。
+        flush=True(「カクついた」を押したとき)は、その時点までの分を、すぐに 1 行にする(カクついた瞬間の前後を、細かく見られるように)。"""
+        with self._perf_lock:
+            now = time.monotonic()
+            if not flush and now - self._perf_sample_at < self.PERF_SAMPLE_SEC:
+                return
+            self._perf_sample_at = now
+            if self._sysload is None:
+                self._sysload = report.SystemLoad()
+            load = self._sysload.sample(exclude_pids=[os.getpid()] + [p.pid for p in self._stream_procs()])
+            px, wc = self._proxy, self._wincap
+            st = self.stats
+
+            def num(k: str) -> int:
+                try:
+                    return int(float(st.get(k, "0")))
+                except (ValueError, TypeError, OverflowError):
+                    return 0
+            cur = (getattr(px, "sent_bytes", 0), getattr(px, "seg_reqs", 0), getattr(wc, "drops", 0) if wc is not None else 0,
+                   getattr(wc, "frames", 0) if wc is not None else 0, num("drop_frames"), num("dup_frames"))
+            new = {"t0": now, "base": cur, "speed": [], "cpu": [], "app": [], "gpu": [], "enc": []}
+            a = self._perf_acc
+            if a is None:
+                self._perf_acc = new
+                return
+            for k, v in (("speed", speed), ("cpu", load.get("cpu")), ("app", self._perf_view().get("cpu_pct")),
+                         ("gpu", load.get("gpu")), ("enc", load.get("gpu_enc"))):
+                if v is not None:
+                    a[k].append(v)
+            dt = now - a["t0"]
+            if dt < (3.0 if flush else self.PERF_LOG_SEC):
+                return
+            d = [c - b if c >= b else c for c, b in zip(cur, a["base"])]    # 中継・取り込み・圧縮を作り直すと、0 から数え直しになる
+            ctx = self._ffmpeg_ctx
+            s = ctx[1] if ctx else self.settings
+            seg = max(0.5, float(getattr(s, "segment", 1.0) or 1.0))
+            avg = lambda xs: sum(xs) / len(xs) if xs else None                # noqa: E731
+            e = {"speed": avg(a["speed"]), "speed_min": min(a["speed"]) if a["speed"] else None, "cpu": avg(a["cpu"]),
+                 "cpu_app": avg(a["app"]), "gpu": avg(a["gpu"]), "gpu_enc": avg(a["enc"]),
+                 "up_mbps": d[0] * 8 / dt / 1e6, "viewers": round(d[1] / (dt / seg)), "drops": d[2],
+                 "cap_fps": (d[3] / dt) if wc is not None else None, "enc_drop": d[4], "enc_dup": d[5],
+                 "quality": f"{s.height}p{s.fps} {s.bitrate_kbps}k" if s else "- -", "enc": ctx[2] if ctx else "-"}
+            self._log(report.format_perf(e))
+            self._perf_last = {"viewers": e["viewers"], "up_mbps": round(e["up_mbps"], 1)}
+            self._perf_acc = new
+
+    def mark_stutter(self) -> bool:
+        """使う人が「カクついた」を押した: 印をログに残し、その時点までの記録を、すぐに 1 行にする(診断レポートが、この前後を調べる)。"""
+        if self.phase != "live":
+            return False
+        self._log(report.STUTTER_MARK)
+        try:
+            self._perf_tick(self._instant_speed(), flush=True)
+        except Exception:  # noqa: BLE001
+            self._throttled_exception("stutter", "カクつきの印で例外")
+        return True
+
     def _watch_loop(self, gen: int) -> None:
         """ffmpeg / MediaMTX の異常終了、外部公開の切断、PC の負荷を監視する。"""
         while self._gen == gen and self.phase == "live":
@@ -6836,7 +6947,7 @@ class Streamer:
 
             speed = self._instant_speed()
             if speed is not None and speed < 0.85:
-                self.warnings["load"] = "PC の負荷が高く、映像が遅れています。「設定」の「画質」で、画質を下げてください。"
+                self.warnings["load"] = "PC の負荷が高く、映像が遅れています。「設定」の「画質」を「自動」にするか、画質を下げてください。原因は「診断」の「診断レポート」で見分けられます。"
             else:
                 self.warnings.pop("load", None)
             try:
@@ -6847,6 +6958,10 @@ class Streamer:
                 self._watch_auto_quality(gen, speed)
             except Exception:  # noqa: BLE001
                 self._throttled_exception("watch8b", "画質の自動調整で例外")
+            try:
+                self._perf_tick(speed)
+            except Exception:  # noqa: BLE001  (記録の不具合で、配信の監視を止めない)
+                self._throttled_exception("watch8c", "性能の記録で例外")
             try:
                 self._watch_audio_device()
             except Exception:  # noqa: BLE001

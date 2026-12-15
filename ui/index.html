@@ -265,7 +265,8 @@
 
           <div class="group" id="live-controls">
             <div class="cell health" id="live-health" data-level="check"><span class="hdot" aria-hidden="true"></span>
-              <span class="cell-text"><span class="cell-label" id="live-stats" role="status">映像の状態を確認しています…</span><span class="cell-sub" id="live-stats-sub"></span></span></div>
+              <span class="cell-text"><span class="cell-label" id="live-stats" role="status">映像の状態を確認しています…</span><span class="cell-sub" id="live-stats-sub"></span></span>
+              <button type="button" class="btn small" id="btn-stutter" aria-describedby="live-stats" title="カクついた瞬間に押すと、そのときの PC と回線の状態を記録します。あとで「診断レポート」で原因を見られます">カクついた</button></div>
             <div class="cell" id="rec-row" hidden><span class="cell-label" id="rec-text" role="status"></span>
               <button type="button" class="btn tint small" id="btn-replay" hidden>リプレイを保存</button></div>
           </div>
@@ -756,7 +757,24 @@
       <!-- ===== 診断 ===== -->
       <section id="page-diag" class="page" data-title="診断" hidden>
         <h1 class="large-title">診断</h1>
-        <h2 class="group-title first">映らないときの自動診断</h2>
+        <h2 class="group-title first">重い・送れないとき(診断レポート)</h2>
+        <div class="group">
+          <div class="cell">
+            <span class="cell-text"><span class="cell-label" id="report-status" role="status">原因が、PC の性能か、回線かを見分けます</span><span class="cell-sub" id="report-sub">重いと感じた配信を 2〜3 分続けてから押してください。配信中の記録(30 秒ごと)、この PC の CPU と GPU、回線テストの結果をまとめます。カクついた瞬間に、配信中の「カクついた」を押しておくと、そのときの原因も出ます。</span></span>
+            <button type="button" class="btn tint small" id="btn-report">作る</button>
+          </div>
+          <div id="report-list" class="finding-list"></div>
+        </div>
+        <div class="group" id="report-send" hidden>
+          <div class="cell"><span class="cell-text"><span class="cell-label">GitHub で報告する</span><span class="cell-sub">報告ページを、要点を書き込んだ状態で、ブラウザーで開きます。送られるのは、ページの「Create」を押したときです(GitHub のアカウントが要ります)。</span></span><button type="button" class="btn small tint" id="btn-report-github">開く</button></div>
+          <div class="cell"><span class="cell-text"><span class="cell-label">ファイルに保存</span><span class="cell-sub">ダウンロード フォルダに保存します。報告ページに添えるか、GitHub のアカウントがない人は、このアプリをくれた人に送ってください。</span></span><button type="button" class="btn small" id="btn-report-save">保存</button></div>
+          <div class="cell"><span class="cell-label">全文をコピー</span><button type="button" class="btn small" id="btn-report-copy">コピー</button></div>
+        </div>
+        <div class="group faq" id="report-full" hidden>
+          <details><summary>レポートの全文(送られる内容)</summary><pre id="report-text" tabindex="0" aria-label="診断レポートの全文"></pre></details>
+        </div>
+        <p class="footnote">レポートには、ユーザー名・リンク・IP アドレス・ウィンドウの名前・曲名は入りません。アプリが自動で送ることはありません。</p>
+        <h2 class="group-title">映らないときの自動診断</h2>
         <div class="group">
           <div class="cell">
             <span class="cell-text"><span class="cell-label" id="diag-status" role="status">配信中に、映らない原因を、順に調べます</span><span class="cell-sub" id="diag-sub">映像・音声・サーバー・リンク・設定を確かめて、直し方を出します(最大 1 分)。</span></span>
@@ -783,6 +801,9 @@
       <section id="page-help" class="page" data-title="困ったとき" hidden>
         <h1 class="large-title">困ったとき</h1>
         <div class="group faq">
+          <details><summary>重い・かくかくする / 人に渡したら送れないと言われた</summary>
+            <p>「診断」の「診断レポート」を使ってください。重いと感じた配信を 2〜3 分続けてから「作る」を押すと、原因が「PC の性能(CPU・GPU)」か「回線(上り)」か「見る人の側」かを見分けます。回線を見分けるには、先に「画質」の「回線テスト」をしておいてください。</p>
+            <p>見る人 1 人ごとに、同じ量の上りを使います。VRChat では、同じインスタンスで動画を読み込んでいる全員が「見る人」です(10 人なら、互換性優先で約 34 Mbps)。</p></details>
           <details><summary>プレイヤーにエラーが出る / 映らない</summary>
             <p>まず、VRChat の「設定」(Settings)の「信頼されていない URL を許可」(Allow Untrusted URLs)がオンか確認してください(配信する人も、見る人も必要です)。次に、配信を始めてから、リンクを貼ってください。プレイヤーが AVPro(ライブ配信に対応した方式)になっているか確認し、「診断」の「接続テスト」で原因を調べられます。</p></details>
           <details><summary>映像が黒い</summary>

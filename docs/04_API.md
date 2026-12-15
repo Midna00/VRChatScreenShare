@@ -57,6 +57,9 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 | `POST /api/selftest` | 接続テスト(配信中のみ)。結果は `state.selftest` |
 | `POST /api/diagnose` | 映らないときの診断(配信中のみ)。結果は `state.diagnosis`。世代番号(`_diag_id`)で、停止後の古い結果を捨てる |
 | `POST /api/speedtest` | 回線テスト(**配信前のみ**)。約 60 MB を送る |
+| `POST /api/report` | 診断レポートを作る(`{"bench": false}` で試しの圧縮を省く。試しの圧縮は、止まっているときだけ)。`findings` と、全文 `text` を返す |
+| `POST /api/report/save` / `POST /api/report/github` | 最後のレポートを、ダウンロードのフォルダに保存 / GitHub の報告ページ(`report.ISSUES_URL` で始まる URL だけ)を、ブラウザで開く。どちらも、外には送らない |
+| `POST /api/stutter` | 「カクついた」の印(**配信中のみ**。それ以外は 409)。印と、その時点までの性能の記録を、ログに残す |
 | `POST /api/refresh` | デバイスの再探索(202) |
 | `POST /api/open-sound-settings` / `POST /api/open-videos` | Windows の音量設定 / 録画の保存先を、エクスプローラで開く(開く先は、固定) |
 | `POST /api/profiles/save|apply|delete` | 設定セット(`/api/profiles` 配下) |

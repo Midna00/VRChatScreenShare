@@ -18,6 +18,9 @@ import server  # noqa: E402
 
 
 class FakeStreamer:
+    def mark_stutter(self):
+        return self.phase == "live"
+
     def __init__(self):
         self.phase = "idle"
         self.urls = {}

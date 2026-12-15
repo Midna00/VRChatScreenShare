@@ -123,6 +123,8 @@ def run(cancel: Optional[threading.Event] = None, post: Callable[[str, bytes], N
 # S5: 「高画質」(1080p60・16 Mbps)は VRChat(AVPro)での再生が未確認なので、勧めない(選ぶことはできる)
 LADDER = (("recommended", "標準(1080p)", 6000), ("compat", "互換性優先", 3000))
 TOPAZ_KBPS = 2000
+# 見る人 1 人に実際に送る量は、映像の設定値より多い(音声・配信の入れ物・映像の山)。実測: 3000k の設定で 3.4 Mbps(Cloudflare 経由・見る人 1〜6 人)
+PER_VIEWER_OVERHEAD = 1.15
 
 
 def recommend(up_mbps: float, tunnel: bool = True, rtsp_tunnel: bool = False, topaz: bool = False,
@@ -174,7 +176,11 @@ def recommend(up_mbps: float, tunnel: bool = True, rtsp_tunnel: bool = False, to
     elif level == "tight":
         msg += " 余裕は少なめです。ほかの通信(ダウンロードなど)を止めると、安定します。"
     # M16: 外へ出るリンクは、見る人 1 人ごとに、同じ量の上りを使う。この結果は 1 人分の目安
-    room = (usable * 0.8 - extra) / max(1, kbps * copies)
-    viewers = int(max(1.0, min(999.0, room))) if room == room else 1     # 異常な値(inf・nan)でも落ちない
-    msg += f" これは見る人 1 人分の目安です。1 人増えるごとに約 {kbps * copies / 1000:.0f} Mbps 増え、この上りでは約 {viewers} 人までが目安です。"
+    def max_viewers(k: int) -> int:
+        room = (usable * 0.8 - extra) / max(1.0, k * copies * PER_VIEWER_OVERHEAD)
+        return int(max(0.0, min(999.0, room))) if room == room else 0      # 異常な値(inf・nan)でも落ちない
+    per = kbps * copies * PER_VIEWER_OVERHEAD
+    each = " / ".join(f"{lb} 約 {max_viewers(k)} 人" for _key, lb, k in LADDER)
+    msg += (f" これは見る人 1 人分の目安です。1 人増えるごとに約 {per / 1000:.1f} Mbps 増えます。この上りで見られる人数の目安: {each}"
+            "(VRChat では、同じインスタンスで動画を読み込んでいる全員が「見る人」です。人が多い集まりでは、互換性優先にしてください)。")
     return {"preset": key, "label": label, "level": level, "need_mbps": round(need, 1), "usable_mbps": round(usable / 1000, 1), "message": msg + note}

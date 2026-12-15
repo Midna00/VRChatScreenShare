@@ -57,6 +57,7 @@ YouTube HD リンク機能のデータは `%LOCALAPPDATA%\VRChatScreenShare\yout
 | `blackout{...}` / `can_hide` | ブラックアウトの状態 |
 | `pip{hwnd,title,corner,size}` / `null` | PiP |
 | `link_protected` / `perf{cpu_pct,low_priority}` / `world{on,found,count,at}` | 合言葉・負荷・ワールド |
+| `perf_last{viewers,up_mbps}` / `null` | 直近 30 秒の、見る人のおよその数(区切りの要求の数 ÷ 区切りの数)と上り。配信中だけ |
 | `rec` / `replay` | 録画・リプレイ |
 | `settings` / `selftest` / `diagnosis` / `speedtest` / `hotkeys` / `logs` ほか | `server._state` が足す |
 

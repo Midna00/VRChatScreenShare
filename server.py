@@ -29,6 +29,7 @@ import idleimage
 import phonecam
 import profiles
 import recorder
+import report
 import speedtest
 import paths
 import selftest
@@ -170,6 +171,7 @@ class AppServer:
         self._diag_id = 0                    # 診断の番号(配信を止めた・やり直したとき、古い診断の結果が、新しい配信に混ざらないように)
         self._diag_lock = threading.Lock()
         self.speed: dict[str, Any] = {"running": False, "done": False, "ok": False, "up_mbps": None, "rtt_ms": None, "error": ""}
+        self._report_last: tuple[str, str] = ("", "")      # 診断レポート: (全文, GitHub の報告ページのリンク)
         self._speed_cancel = threading.Event()
         self._speed_lock = threading.Lock()          # 回線テストの、開始と、配信の開始を、同時にさせない
         self._thumb_cache: tuple = (None, "")
@@ -358,6 +360,8 @@ class AppServer:
                        "/api/profiles/save": self._profile_save, "/api/profiles/apply": self._profile_apply,
                        "/api/profiles/delete": self._profile_delete, "/api/idle-image/clear": self._idle_clear,
                        "/api/control": self._control, "/api/open-videos": self._open_videos,
+                       "/api/report": self._report, "/api/report/save": self._report_save, "/api/report/github": self._report_github,
+                       "/api/stutter": self._stutter,
                        "/api/window": self._window, "/api/blackout": self._blackout, "/api/diagnose": self._diagnose, "/api/pip": self._pip, "/api/rotate-link": self._rotate_link, "/api/phonecam/rotate": self._phonecam_rotate, "/api/low-priority": self._low_priority, "/api/world": self._world, "/api/resync": self._resync,
                        "/api/yt/resolve": self._yt_resolve, "/api/yt/copy": self._yt_copy,
                        "/api/yt/engine-update": self._yt_engine_update, "/api/yt/settings": self._yt_settings}
@@ -616,6 +620,8 @@ class AppServer:
                 r = {"ok": False, "up_mbps": None, "rtt_ms": None, "bytes": 0, "error": "回線テストに失敗しました。"}
             self.speed = {"running": False, "done": True, "ok": bool(r["ok"]), "up_mbps": r["up_mbps"], "rtt_ms": r["rtt_ms"],
                           "error": r["error"]}
+            if r["ok"]:                                    # 診断レポートが、アプリを閉じたあとでも使えるように
+                log.info("回線テスト: 上り %s Mbps / 往復 %s ms", r["up_mbps"], "-" if r["rtt_ms"] is None else round(r["rtt_ms"]))
         threading.Thread(target=run, daemon=True).start()
         return 202, {"ok": True}
 
@@ -776,6 +782,82 @@ class AppServer:
             return 400, {"ok": False, "error": "ウィンドウを指定してください"}            # hwnd がない・負・大きすぎる: 「自動に戻す」と取り違えない
         ok, msg = self.streamer.switch_window(hwnd)
         return (200 if ok else 409), {"ok": ok, "msg": msg, "error": "" if ok else msg}
+
+    # -- 診断レポート(重い・送れないとき。外には、何も送らない) --
+    SOURCE_NAMES = {"monitor": "画面", "window": "ウィンドウ", "music": "音楽", "phone": "スマホカメラ", "test": "試験の模様"}
+    PRESET_NAMES = {"compat": "互換性優先", "auto": "自動", "recommended": "標準", "quality": "高画質", "custom": "カスタム"}
+
+    def _settings_line(self) -> str:
+        s = self.settings
+        e = s.effective()
+        onoff = lambda v: "オン" if v else "オフ"                    # noqa: E731
+        return (f"配信の元: {self.SOURCE_NAMES.get(s.source, s.source)} / 画質: {self.PRESET_NAMES.get(s.preset, s.preset)}"
+                f"({e.height or '元の大きさ'}p{e.fps}・{e.bitrate_kbps / 1000:.1f} Mbps) / 圧縮: {s.encoder}"
+                f" / 外部公開: {onoff(s.tunnel)} / 低遅延の外部公開: {onoff(s.rtsp_tunnel)} / TopazChat: {onoff(s.topaz)}"
+                f" / ゲームを優先: {onoff(s.low_priority)}")
+
+    def _bench(self) -> tuple[Optional[float], str]:
+        """いまの画質で、試しの映像を圧縮する速さ(数秒)。配信していないときだけ(配信の邪魔をしない)。"""
+        ffmpeg = engine.find_ffmpeg()
+        if not ffmpeg:
+            return None, ""
+        e = self.settings.effective()
+        encs = engine.usable_encoders(ffmpeg)
+        enc = e.encoder if e.encoder in encs else (encs[0] if encs else "")
+        if not enc:
+            return None, ""
+        h = e.height or 1080
+        w = (h * 16 // 9) // 2 * 2
+        sp = report.bench(ffmpeg, engine._encoder_args(enc, e.bitrate_kbps, 1.0, e.profile), w, h, e.fps)
+        return sp, f"{h}p{e.fps} {enc}"
+
+    def _report(self, body: dict) -> tuple[int, dict]:
+        """診断レポートを作る。この PC の名前と数・設定・回線テスト・配信中の記録・主な出来事から、原因の見立てを出す。"""
+        lines = report.read_log(paths.log_dir())
+        perf = report.last_session([p for ln in lines if "性能:" in ln and (p := report.parse_perf(ln)) is not None])
+        since = (perf[0]["t"] - 120) if perf else time.time() - 3 * 3600
+        st = {k: self.speed.get(k) for k in ("ok", "up_mbps", "rtt_ms")} if self.speed.get("ok") else report.speedtest_from_log(lines)
+        facts: dict[str, Any] = {"created": time.strftime("%Y-%m-%d %H:%M"), "version": VERSION, "system": report.system_info(),
+                                 "speedtest": st, "perf": perf, "settings_line": self._settings_line(),
+                                 "marks": report.marks_from_log(lines, since=since), "events": report.events_from_log(lines, since=since)}
+        if self.streamer.phase == "idle" and body.get("bench", True) is not False:
+            facts["bench"], facts["bench_label"] = self._bench()
+        findings = report.analyze(facts)
+        text = report.render(facts, findings)
+        self._report_last = (text, report.issue_url(facts, findings))
+        return 200, {"ok": True, "findings": findings, "text": text}
+
+    def _stutter(self, _b) -> tuple[int, dict]:
+        """配信中に「カクついた」を押した: 時刻の印と、その時点までの記録を残す(診断レポートが、この前後を調べる)。"""
+        if not self.streamer.mark_stutter():
+            return 409, {"ok": False, "error": "配信中だけ使えます"}
+        return 200, {"ok": True, "msg": "記録しました。配信のあと「診断」の「診断レポート」で、このときの原因を見られます"}
+
+    def _report_save(self, _b) -> tuple[int, dict]:
+        """最後に作ったレポートを、ダウンロード フォルダ(なければ、デスクトップ)に保存して、そのフォルダを開く。"""
+        text = self._report_last[0]
+        if not text:
+            return 409, {"ok": False, "error": "先に、レポートを作ってください"}
+        home = Path.home()
+        d = next((x for x in (home / "Downloads", home / "Desktop") if x.is_dir()), paths.log_dir())
+        f = d / f"VRChat画面配信_診断_{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        try:
+            f.write_text(text, encoding="utf-8-sig")              # メモ帳でも、文字化けしないように
+            os.startfile(str(d))                                  # noqa: S606 (保存した場所だけ)
+        except OSError:
+            return 500, {"ok": False, "error": "保存できませんでした"}
+        return 200, {"ok": True, "msg": f"「{d.name}」に保存しました: {f.name}"}
+
+    def _report_github(self, _b) -> tuple[int, dict]:
+        """GitHub の報告ページを、要点を書き込んだ状態で、ふだんのブラウザーで開く(送るのは、使う人が自分で行う)。"""
+        url = self._report_last[1]
+        if not url.startswith(report.ISSUES_URL + "?"):
+            return 409, {"ok": False, "error": "先に、レポートを作ってください"}
+        try:
+            os.startfile(url)                                     # noqa: S606 (決まった報告ページだけ)
+        except OSError:
+            return 500, {"ok": False, "error": "ブラウザーを開けませんでした"}
+        return 200, {"ok": True}
 
     def _open_videos(self, _b) -> tuple[int, dict]:
         """録画・リプレイの保存先(ビデオフォルダの「VRChat画面配信」)を、エクスプローラーで開く。開くのは、固定の場所だけ。"""
