@@ -33,7 +33,7 @@ import paths
 import selftest
 import diagnose
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 APP_TITLE = "VRChat 画面配信"
 CREATE_NO_WINDOW = 0x08000000
 MAX_BODY = 64 * 1024
