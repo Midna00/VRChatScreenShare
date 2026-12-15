@@ -78,6 +78,30 @@ class CanvasDesignTests(unittest.TestCase):
         mc.stop()
         self.assertEqual(mc._dibs, {})                       # GDI の画像を返した
 
+    def test_look_changes_on_the_next_frame(self):
+        mc = mo.MusicCanvas(FF, beat_fn=lambda: (0.0, 0.0, [0.3] * 16), lyric_style="standard")
+        cov = bytes((40, 70, 230, 255)) * (mo.COVER_PX * mo.COVER_PX)
+        mc.update_cover(None, bgra_override=cov, now=0.0)
+        mc.update_state("曲名", "歌手", "今の行", "次の行", 10.0, 200.0, "Spotify", "t1", now=0.0)
+        std = mc.render_frame_bgra(now=5.0)
+        bg_id = mc._cur_bg_id
+        mc.set_look(lyric_style="karaoke")                   # 背景の種類が変わる → 背景を作り直す
+        self.assertEqual((mc.lyric_style, mc._bg_mode), ("karaoke", "card"))
+        self.assertNotEqual(mc._cur_bg_id, bg_id)
+        karaoke = mc.render_frame_bgra(now=5.0)
+        self.assertNotEqual(std, karaoke)
+        bg_id = mc._cur_bg_id
+        mc.set_look(lyric_style="large", visualizer=False)   # ぼかし背景へ戻る
+        self.assertEqual((mc._bg_mode, mc.visualizer), ("blur", False))
+        self.assertNotEqual(mc._cur_bg_id, bg_id)
+        bg_id = mc._cur_bg_id
+        mc.set_look(lyric_style="side", show_progress=False)  # 背景はそのまま(作り直さない)
+        self.assertEqual(mc._cur_bg_id, bg_id)
+        mc.set_look(lyric_style="nope")                       # 知らない名前は無視する
+        self.assertEqual(mc.lyric_style, "side")
+        self.assertEqual(len(mc.render_frame_bgra(now=6.0)), mo.W * mo.H * 4)
+        mc.stop()
+
     def test_placeholder_art_shows_a_note(self):
         with mo._GDI_LOCK:
             gdi32, user32 = mo._init_win32()

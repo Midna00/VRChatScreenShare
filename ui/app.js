@@ -1744,13 +1744,20 @@ $('#set-adaptive').addEventListener('change', e => { settings.adaptive_bitrate =
 $('#set-cursor').addEventListener('change', e => { settings.show_cursor = e.target.checked; scheduleSave(); });
 $('#set-notify-sound').addEventListener('change', e => { settings.notify_sound = e.target.checked; scheduleSave(); });
 $('#set-music-source').addEventListener('change', e => { settings.music_source = e.target.value; scheduleSave(); render(); });
-$('#set-lyric-style').addEventListener('change', e => { settings.lyric_style = e.target.value; scheduleSave(); });
-$('#set-music-blur').addEventListener('change', e => { settings.music_blur_bg = e.target.checked; scheduleSave(); });
-$('#set-music-theme').addEventListener('change', e => { settings.music_color_theme = e.target.checked; scheduleSave(); });
-$('#set-music-beat').addEventListener('change', e => { settings.music_beat_react = e.target.checked; scheduleSave(); });
-$('#set-music-trans').addEventListener('change', e => { settings.music_transition = e.target.checked; scheduleSave(); });
-$('#set-music-progress').addEventListener('change', e => { settings.music_progress = e.target.checked; scheduleSave(); });
-$('#set-music-vis').addEventListener('change', e => { settings.music_visualizer = e.target.checked; scheduleSave(); });
+/** 音楽の画面の見た目は、配信中も変えられる(配信中の画面に、すぐ映る)。止まっているときは、ふつうに保存する */
+async function saveMusicLook(patch) {
+  Object.assign(settings, patch);
+  if (!state || state.phase === 'idle') { scheduleSave(); return; }
+  const r = await api('/api/music-look', patch);
+  if (!r.ok) toastErr(r.error || '変えられませんでした');
+}
+$('#set-lyric-style').addEventListener('change', e => saveMusicLook({ lyric_style: e.target.value }));
+$('#set-music-blur').addEventListener('change', e => saveMusicLook({ music_blur_bg: e.target.checked }));
+$('#set-music-theme').addEventListener('change', e => saveMusicLook({ music_color_theme: e.target.checked }));
+$('#set-music-beat').addEventListener('change', e => saveMusicLook({ music_beat_react: e.target.checked }));
+$('#set-music-trans').addEventListener('change', e => saveMusicLook({ music_transition: e.target.checked }));
+$('#set-music-progress').addEventListener('change', e => saveMusicLook({ music_progress: e.target.checked }));
+$('#set-music-vis').addEventListener('change', e => saveMusicLook({ music_visualizer: e.target.checked }));
 let lowPrioBusy = false;
 $('#set-lowprio').addEventListener('change', async e => {                  // 配信中でも、すぐ反映する(保存も、その場で)
   const el = e.target, want = el.checked;

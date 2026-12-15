@@ -38,6 +38,9 @@ class FakeStreamer:
         self.stopped += 1
         self.phase = "idle"
 
+    def set_music_look(self, **look):
+        self.music_look = look
+
     def dismiss(self, k):
         self.dismissed.append(k)
 
@@ -188,6 +191,18 @@ class ApiTests(ServerTestBase):
     def test_settings_locked_while_live(self):
         self.streamer.phase = "live"
         self.assertEqual(self.req("POST", "/api/settings", body={"settings": {"lan": True}})[0], 409)
+
+    def test_music_look_changes_while_live(self):
+        self.streamer.phase = "live"
+        st, d, _, _ = self.req("POST", "/api/music-look", body={"lyric_style": "karaoke", "music_visualizer": False})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.streamer.music_look, {"lyric_style": "karaoke", "music_visualizer": False})
+        self.assertEqual(server.load_settings().lyric_style, "karaoke")        # 次の配信にも残る
+        self.assertFalse(server.load_settings().music_visualizer)
+        # 決まった値だけを受け付ける(ほかの設定は、配信中は変えられないまま)
+        for bad in ({"lyric_style": "evil"}, {"music_visualizer": "yes"}, {"source": "monitor"}, {}):
+            self.assertEqual(self.req("POST", "/api/music-look", body=bad)[0], 400)
+        self.assertEqual(server.load_settings().source, "monitor")
 
     def test_copy_only_known_urls(self):
         self.streamer.urls = {"public_hls": "https://a.trycloudflare.com/live/index.m3u8"}

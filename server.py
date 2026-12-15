@@ -336,7 +336,7 @@ class AppServer:
         routes_post = {"/api/start": self._start, "/api/stop": self._stop, "/api/settings": self._save,
                        "/api/copy": self._copy, "/api/dismiss": self._dismiss, "/api/selftest": self._selftest,
                        "/api/refresh": self._refresh, "/api/quit": self._quit,
-                       "/api/audio": self._audio, "/api/mixer": self._mixer,
+                       "/api/audio": self._audio, "/api/mixer": self._mixer, "/api/music-look": self._music_look,
                        "/api/components/check": self._components_check, "/api/components/auto": self._auto_update,
                        "/api/app-update/check": self._app_update_check, "/api/app-update/apply": self._app_update_apply,
                        "/api/open-sound-settings": self._open_sound_settings, "/api/speedtest": self._speedtest,
@@ -787,6 +787,23 @@ class AppServer:
     def _persist(self) -> None:
         if self.settings.source != "test":
             save_settings(self.settings)
+
+    def _music_look(self, body: dict) -> tuple[int, dict]:
+        """音楽の画面の見た目(デザイン・演出)を変える。配信中でも使え、配信中の画面に、すぐ映る。"""
+        patch: dict = {}
+        for k in engine.Streamer.MUSIC_LOOK:
+            if k not in body:
+                continue
+            v = body[k]
+            if (k == "lyric_style" and v not in engine.LYRIC_STYLES) or (k != "lyric_style" and not isinstance(v, bool)):
+                return 400, {"ok": False, "error": f"{k} の値が正しくありません"}
+            patch[k] = v
+        if not patch:
+            return 400, {"ok": False, "error": "変える項目がありません"}
+        self.settings = replace(self.settings, **patch)
+        self._persist()
+        self.streamer.set_music_look(**patch)
+        return 200, {"ok": True, "msg": "", "error": "", "settings": asdict(self.settings)}
 
     def _audio(self, body: dict) -> tuple[int, dict]:
         """取り込む音を変える。配信中なら、その場で切り替える(同じ形式なら、配信は止まらない)。"""

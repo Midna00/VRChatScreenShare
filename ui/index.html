@@ -646,7 +646,7 @@
       <!-- ===== 音楽モード ===== -->
       <section id="page-music" class="page" data-title="音楽モード" hidden>
         <h1 class="large-title">音楽モード</h1>
-        <p class="notice warn lock-note" hidden>配信中は、変えられません。配信を止めると、変えられます。</p>
+        <p class="notice warn lock-note" hidden>曲の取得元と歌詞の表示は、配信中は変えられません。画面のデザインと演出は、配信中も変えられます。</p>
         <fieldset class="lockable" id="lock-music">
           <div class="group">
             <label class="cell"><span class="cell-text"><span class="cell-label">曲の取得元</span><span class="cell-sub">「自動」は Spotify・Apple Music などの音楽アプリだけを検出します。ブラウザ(YouTube Music など)は、私的な動画の題名や音が映らないよう、選んだときだけ使います。</span></span>
@@ -657,6 +657,10 @@
               </select></label>
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">歌詞を表示する</span><span class="cell-sub">曲名・アーティスト・曲の長さを lrclib.net に送って、歌詞を探します。</span></span>
               <input id="set-lyrics" type="checkbox" role="switch" class="switch"></label>
+          </div>
+        </fieldset>
+        <h2 class="group-title">見た目(配信中も変えられます)</h2>
+        <div class="group">
             <label class="cell"><span class="cell-text"><span class="cell-label">画面のデザイン</span><span class="cell-sub">配信に映る音楽の画面の並べ方です。歌詞が見つからない曲では、「歌詞を大きく」「カラオケ風」も「標準」の並べ方になります。</span></span>
               <select id="set-lyric-style" aria-label="画面のデザイン">
                 <option value="standard">標準(左にジャケット、右に曲名と歌詞)</option>
@@ -680,7 +684,6 @@
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">波形ビジュアライザー</span><span class="cell-sub">音楽に合わせてリアルタイムに動く波形を重ねます。</span></span>
               <input id="set-music-vis" type="checkbox" role="switch" class="switch"></label>
           </div>
-        </fieldset>
         <button type="button" class="link-btn" id="btn-sound-settings2">Windows のサウンド設定を開く</button>
       </section>
 

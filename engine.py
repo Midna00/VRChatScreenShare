@@ -6997,6 +6997,18 @@ class Streamer:
             self._log("映像と音声の同期を合わせ直しました" + ("(自動)" if auto else ""))
             return True, "映像と音声の同期を合わせ直しました"
 
+    MUSIC_LOOK = {"lyric_style": "lyric_style", "music_blur_bg": "blur_bg", "music_visualizer": "visualizer",
+                  "music_progress": "show_progress", "music_color_theme": "color_theme",
+                  "music_beat_react": "beat_react", "music_transition": "transition"}
+
+    def set_music_look(self, **look: Any) -> None:
+        """音楽の画面の見た目(デザイン・演出)を、配信中に変える。次のコマから映る(配信は止まらない)。"""
+        look = {k: v for k, v in look.items() if k in self.MUSIC_LOOK}
+        self._set_settings(**look)                        # 再生バーのオン・オフは、音楽の見張りも読む
+        mc = self._music_canvas
+        if mc is not None:
+            mc.set_look(**{self.MUSIC_LOOK[k]: v for k, v in look.items()})
+
     def _set_settings(self, **kw: Any) -> None:
         """M26: settings の一部の値を、ほかの差し替えと取り違えないよう、まとめて書き換える。"""
         with self._settings_lock:

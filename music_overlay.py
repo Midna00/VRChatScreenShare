@@ -1056,6 +1056,11 @@ def canvas_layout(style: str, has_lyrics: bool, show_progress: bool, visualizer:
     return L
 
 
+def _bg_mode_for(style: str, blur_bg: bool) -> str:
+    """背景の種類: カラオケ風はジャケットの色のカード、それ以外はぼかしたジャケット(オフなら色の光)。"""
+    return "card" if style == "karaoke" else ("blur" if blur_bg else "mesh")
+
+
 class MusicCanvas:
     """音楽モード用の 24fps リアルタイム GDI 合成器＋ローカル TCP rawvideo 配信サーバー。
 
@@ -1091,7 +1096,7 @@ class MusicCanvas:
         self.beat_react = bool(beat_react)
         self.transition = bool(transition)
         # karaoke は色のカード。ほかは、ぼかし背景(オフなら代表色の光)
-        self._bg_mode = "card" if self.lyric_style == "karaoke" else ("blur" if self.blur_bg else "mesh")
+        self._bg_mode = _bg_mode_for(self.lyric_style, self.blur_bg)
 
         self.port = 0
         self.frames = 0
@@ -1214,6 +1219,31 @@ class MusicCanvas:
                 # カバーだけ遅れて到着した直後も滑らかにクロスフェードする
                 self._trans_at = ts
         return pal
+
+    def set_look(self, lyric_style: Optional[str] = None, **flags: bool) -> None:
+        """配信中に、見た目(デザイン・演出)を変える。次のコマから映る。
+        flags: blur_bg / visualizer / show_progress / color_theme / beat_react / transition。
+        背景の種類か、色のテーマが変わるときは、いまのジャケットから、背景と色を作り直す(0.2 秒ほど。呼んだスレッドで)。"""
+        before = (self._bg_mode, self.color_theme)
+        for k in ("blur_bg", "visualizer", "show_progress", "color_theme", "beat_react", "transition"):
+            if k in flags:
+                setattr(self, k, bool(flags[k]))
+        if lyric_style in LYRIC_STYLES:
+            self.lyric_style = lyric_style
+        self._bg_mode = _bg_mode_for(self.lyric_style, self.blur_bg)
+        if (self._bg_mode, self.color_theme) == before:
+            return
+        with self._lock:
+            cov, real, ver = self._cur_cover, self._cur_real, self._cover_ver
+        pal = extract_cover_palette(cov, COVER_PX, COVER_PX) if (self.color_theme and real) else (
+            DEFAULT_PALETTE if self.color_theme else NEUTRAL_PALETTE
+        )
+        bg = make_canvas_bg(self.ffmpeg, cov if real else None, pal, self._bg_mode)
+        with self._lock:
+            if self._cover_ver != ver:
+                return          # その間に曲が変わった(新しい曲の背景は、新しい設定で作られている)
+            self._prev_palette, self._cur_palette, self._palette_at = self._cur_palette, pal, time.monotonic()
+            self._cur_bg, self._cur_bg_id, self._cur_bg_mean = bg, next(self._ids), _mean_rgb(bg)
 
     def _effective_palette(self, ts: float, prev_p: Palette, cur_p: Palette, pal_at: float) -> Palette:
         if not self.color_theme:
@@ -1421,7 +1451,7 @@ class MusicCanvas:
                 if L["lyr"] is not None:
                     key = (lyric1, lyric2, lkey)
                     if self._lyr is None or self._lyr[0] != key:
-                        if self._lyr is not None and self.transition:
+                        if self._lyr is not None and self.transition and self._lyr[0][2] == lkey:   # デザインを変えたときは、流さない
                             self._lyr_prev, self._lyr_at = self._lyr, ts
                         data, used = self._build_lyrics(gdi32, user32, L, lyric1, lyric2)
                         x, y, w, h = L["lyr"]

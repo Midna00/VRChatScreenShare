@@ -645,6 +645,18 @@ class MusicModeTests(unittest.TestCase):
         finally:
             engine.current_track = orig
 
+    def test_set_music_look_reaches_settings_and_canvas(self):
+        st = engine.Streamer()
+        st.settings = engine.Settings(source="music")
+        seen = []
+        st._music_canvas = type("MC", (), {"set_look": lambda self, **kw: seen.append(kw)})()
+        st.set_music_look(lyric_style="side", music_progress=False, source="monitor")
+        self.assertEqual((st.settings.lyric_style, st.settings.music_progress, st.settings.source), ("side", False, "music"))
+        self.assertEqual(seen, [{"lyric_style": "side", "show_progress": False}])
+        st._music_canvas = None
+        st.set_music_look(music_blur_bg=False)                 # 音楽モード以外の配信でも、設定だけは変わる
+        self.assertFalse(st.settings.music_blur_bg)
+
     def test_snapshot_has_music_state(self):
         snap = engine.Streamer().snapshot()
         self.assertEqual(snap["music"], {"track": "", "spotify": False, "title": "", "artist": "", "status": "", "cover": False,
