@@ -318,6 +318,7 @@ function applyRoute() {
   if (changed) {
     if (route === 'parts') refreshComponents();
     if (route === 'youtube') refreshYt();
+    if (route === 'audio') loadQuietDevices();
     if (route === 'diag') { lastLogSig = ''; if (state) renderLog(); }
     if (state && settings) render();
     $('#main').focus({ preventScroll: true });
@@ -578,6 +579,13 @@ function renderLive() {
     audioText.textContent = a.app_state === 'waiting' ? `${a.device}(アプリが起動していません)`
       : lv == null ? `${a.device}(いま音は出ていません)` : `${a.device}`;
   }
+
+  // PC では鳴らさない(アプリの音を取り込んでいるときだけ出す)
+  const q = st.quiet || {};
+  $('#quiet-row').hidden = a.mode !== 'app';
+  if (document.activeElement !== $('#live-quiet')) $('#live-quiet').checked = q.mode !== 'off';
+  $('#quiet-text').textContent = q.mode === 'off' ? 'PC でも鳴らしています'
+    : q.on ? `PC では鳴らしていません(VRChat の中で聞けます・移した先: ${q.device})` : (q.reason || '確認しています…');
 
   // 警告(理由と対処を一行で)
   const box2 = $('#live-warnings');
@@ -1411,6 +1419,7 @@ function renderAdvanced(phase) {
   $('#set-lyrics').checked = settings.lyrics !== false;
   { const el = $('#set-music-source'); if (document.activeElement !== el) el.value = settings.music_source || 'auto'; }
   { const el = $('#set-lyric-style'); if (document.activeElement !== el) el.value = settings.lyric_style || 'standard'; }
+  { const el = $('#set-quiet-mode'); if (document.activeElement !== el) el.value = settings.quiet_local || 'auto'; }
   $('#set-music-blur').checked = settings.music_blur_bg !== false;
   $('#set-music-theme').checked = settings.music_color_theme !== false;
   $('#set-music-beat').checked = settings.music_beat_react !== false;
@@ -1578,6 +1587,31 @@ $('#sel-window').addEventListener('change', e => {
 $('#set-encoder').addEventListener('change', e => { settings.encoder = e.target.value; scheduleSave(); });
 $('#set-test').addEventListener('change', e => { settings.source = e.target.checked ? 'test' : 'monitor'; scheduleSave(); render(); });
 // 取り込む音: 待機中は設定として保存。配信中は、その場で切り替える(同じ種類どうしなら、配信は止まらない)
+/** PC では鳴らさない(配信中も、すぐ切り替わる) */
+async function saveQuiet(patch) {
+  const r = await api('/api/quiet', patch);
+  if (r.ok && r.settings) Object.assign(settings, { quiet_local: r.settings.quiet_local, quiet_device: r.settings.quiet_device });
+  else toastErr(r.error || '切り替えられませんでした');
+  fastPoll();
+}
+$('#live-quiet').addEventListener('change', e => saveQuiet({ mode: e.target.checked ? 'auto' : 'off' }));
+$('#set-quiet-mode').addEventListener('change', e => saveQuiet({ mode: e.target.value }));
+$('#set-quiet-device').addEventListener('change', e => saveQuiet({ device: e.target.value }));
+async function loadQuietDevices() {
+  const sel = $('#set-quiet-device');
+  if (document.activeElement === sel) return;
+  const d = await api('/api/quiet/devices');
+  const opts = [{ id: '', name: '自動で選ぶ' }, ...(d.devices || [])];
+  const cur = settings.quiet_device || '';
+  if (cur && !opts.some(o => o.id === cur)) opts.push({ id: cur, name: '(いま見つからない機器)' });
+  sel.replaceChildren(...opts.map(o => {
+    const el = document.createElement('option');
+    el.value = o.id; el.textContent = o.name + (o.recommended ? '(おすすめ)' : '');
+    return el;
+  }));
+  sel.value = cur;
+}
+
 $('#set-audio').addEventListener('change', async e => {
   const value = e.target.value;
   if (state && state.phase === 'live') {

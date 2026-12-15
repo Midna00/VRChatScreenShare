@@ -41,6 +41,9 @@ class FakeStreamer:
     def set_music_look(self, **look):
         self.music_look = look
 
+    def set_quiet(self, mode, device=None):
+        self.quiet = (mode, device)
+
     def dismiss(self, k):
         self.dismissed.append(k)
 

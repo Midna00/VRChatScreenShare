@@ -223,6 +223,7 @@ def main() -> int:
     streamer = engine.Streamer()
     app = server.AppServer(streamer, paths.resource_dir() / "ui", logbuf, on_quit=quit_event.set)
     app.start()
+    streamer._quiet.recover_until_done()  # 前回落ちて、PC では鳴らさない設定を戻せなかった分を、戻す
     app.start_update_check()          # 部品の更新を、裏で確認する(24 時間に 1 回まで。配信中は、しない)
     write_instance(app.port, app.token)
     app_updater.mark_started()        # 更新直後なら、適用スクリプトが、この印で起動を確認する(来なければ元の版に戻す)

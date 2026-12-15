@@ -5,6 +5,9 @@
 //          proccap.exe --pid 1234
 //          proccap.exe --list                 (音を出しているアプリ候補ではなく、起動中の実行ファイル名の一覧)
 // 標準出力: PCM。標準エラー: 状態の行("ready pid=…" / "waiting" / "error …")。
+//          proccap.exe --route-state         (出力機器と、音のセッションの一覧。「PC では鳴らさない」用)
+//          proccap.exe --route <機器ID|default> <pid>...   (アプリの出力先を移す / 既定に戻す)
+//          proccap.exe --mute <機器ID> 1|0   (出力機器のミュート / 解除)
 // ビルド: build.ps1 が、Windows 標準の csc.exe(C# 5)でコンパイルし、bin\proccap.exe にする。
 using System;
 using System.Collections.Generic;
@@ -262,6 +265,36 @@ static class ProcCap
     interface IMMDevice
     {
         [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore props);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint n);
+        [PreserveSig] int GetAt(uint i, out PropKey k);
+        [PreserveSig] int GetValue(ref PropKey k, out PropVar v);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid fmtid; public int pid; }
+    [StructLayout(LayoutKind.Sequential)] struct PropVar { public short vt; short r1, r2, r3; public IntPtr p; IntPtr p2; }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume
+    {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr n);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr n);
+        [PreserveSig] int GetChannelCount(out uint n);
+        [PreserveSig] int SetMasterVolumeLevel(float db, ref Guid ctx);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float v, ref Guid ctx);
+        [PreserveSig] int GetMasterVolumeLevel(out float db);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float v);
+        [PreserveSig] int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint ch, float v, ref Guid ctx);
+        [PreserveSig] int GetChannelVolumeLevel(uint ch, out float db);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint ch, out float v);
+        [PreserveSig] int SetMute(bool mute, ref Guid ctx);
+        [PreserveSig] int GetMute(out bool mute);
     }
 
     [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -350,9 +383,139 @@ static class ProcCap
         return 0;
     }
 
+    // ---- PC では鳴らさない(VRChat の中で聞く) ----
+    // アプリの音量を下げると、取り込む音も消える(実測)。そのアプリだけを、誰も聞いていない出力機器へ移すと、
+    // PC では鳴らずに、取り込みには音が残る。移す仕組みは、Windows の「音量ミキサー」のアプリごとの出力先と同じもの(非公開の AudioPolicyConfig)。
+    // VRChat には触れない(どの機器を使っているかを、セッションの一覧で見るだけ)。他のプロセスは開かない。
+    static string DeviceName(IMMDevice dev)
+    {
+        IPropertyStore ps;
+        if (dev.OpenPropertyStore(0, out ps) < 0) return "";
+        var k = new PropKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };     // PKEY_Device_FriendlyName
+        PropVar v;
+        if (ps.GetValue(ref k, out v) < 0 || v.vt != 31 || v.p == IntPtr.Zero) return "";
+        return Marshal.PtrToStringUni(v.p) ?? "";
+    }
+
+    static string Clean(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
+
+    // 出力: D <TAB> 機器ID <TAB> 名前 <TAB> 既定か(0/1) <TAB> ミュート(0/1)
+    //       S <TAB> 機器ID <TAB> pid <TAB> 実行ファイル名 <TAB> 状態(0=停止 1=再生中)
+    static int RouteState()
+    {
+        var exeByPid = new Dictionary<uint, string>();
+        foreach (var p in Snapshot()) exeByPid[p.th32ProcessID] = p.szExeFile;
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorClass();
+        var defaults = new HashSet<string>();
+        for (int role = 0; role < 3; role++)
+        {
+            IMMDevice dd; string did;
+            if (en.GetDefaultAudioEndpoint(0, role, out dd) >= 0 && dd.GetId(out did) >= 0) defaults.Add(did);
+        }
+        IMMDeviceCollection devices;
+        if (en.EnumAudioEndpoints(0, 1, out devices) < 0) { Log("error EnumAudioEndpoints"); return 1; }
+        uint n; devices.GetCount(out n);
+        Guid iidMgr = typeof(IAudioSessionManager2).GUID, iidVol = typeof(IAudioEndpointVolume).GUID;
+        var lines = new List<string>();
+        for (uint d = 0; d < n; d++)
+        {
+            IMMDevice dev; string id;
+            if (devices.Item(d, out dev) < 0 || dev.GetId(out id) < 0) continue;
+            bool muted = false; object vo;
+            if (dev.Activate(ref iidVol, 23, IntPtr.Zero, out vo) >= 0) ((IAudioEndpointVolume)vo).GetMute(out muted);
+            Console.WriteLine("D\t" + id + "\t" + Clean(DeviceName(dev)) + "\t" + (defaults.Contains(id) ? 1 : 0) + "\t" + (muted ? 1 : 0));
+            object o;
+            if (dev.Activate(ref iidMgr, 23, IntPtr.Zero, out o) < 0) continue;
+            IAudioSessionEnumerator se;
+            if (((IAudioSessionManager2)o).GetSessionEnumerator(out se) < 0) continue;
+            int cnt; se.GetCount(out cnt);
+            for (int i = 0; i < cnt; i++)
+            {
+                IAudioSessionControl2 s;
+                if (se.GetSession(i, out s) < 0) continue;
+                if (s.IsSystemSoundsSession() == 0) continue;
+                uint pid; if (s.GetProcessId(out pid) < 0 || pid == 0) continue;
+                int state; s.GetState(out state);
+                if (state == 2) continue;
+                string exe; if (!exeByPid.TryGetValue(pid, out exe)) continue;
+                lines.Add("S\t" + id + "\t" + pid + "\t" + Clean(exe) + "\t" + state);
+            }
+        }
+        foreach (var l in lines) Console.WriteLine(l);
+        return 0;
+    }
+
+    [DllImport("combase.dll")] static extern int RoInitialize(int type);
+    [DllImport("combase.dll")] static extern int RoGetActivationFactory(IntPtr classId, ref Guid iid, out IntPtr factory);
+    [DllImport("combase.dll", CharSet = CharSet.Unicode)] static extern int WindowsCreateString(string s, int len, out IntPtr hs);
+    [DllImport("combase.dll")] static extern int WindowsDeleteString(IntPtr hs);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetPersistedEndpoint(IntPtr self, uint pid, int flow, int role, IntPtr deviceId);
+
+    static int Route(string device, List<uint> pids)
+    {
+        RoInitialize(1);
+        IntPtr cls; const string name = "Windows.Media.Internal.AudioPolicyConfig";
+        if (WindowsCreateString(name, name.Length, out cls) < 0) { Log("error string"); return 1; }
+        IntPtr f = IntPtr.Zero; int hr = -1;
+        // Windows 10 21H2 以降 / それより前、の 2 つの版
+        foreach (var iid in new[] { "AB3D4648-E242-459F-B02F-541C70306324", "2A59116D-6C4F-45E0-A74F-707E3FEF9258" })
+        {
+            Guid g = new Guid(iid);
+            hr = RoGetActivationFactory(cls, ref g, out f);
+            if (hr >= 0) break;
+        }
+        WindowsDeleteString(cls);
+        if (hr < 0 || f == IntPtr.Zero) { Log("error unsupported 0x" + hr.ToString("x")); return 3; }
+        // IInspectable(6) の後の 20 番目: SetPersistedDefaultAudioEndpoint
+        var set = (SetPersistedEndpoint)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(f), 25 * IntPtr.Size), typeof(SetPersistedEndpoint));
+        IntPtr hs = IntPtr.Zero;
+        if (device != "default")
+        {
+            string full = @"\\?\SWD#MMDEVAPI#" + device + "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+            if (WindowsCreateString(full, full.Length, out hs) < 0) { Log("error string"); Marshal.Release(f); return 1; }
+        }
+        int bad = 0;
+        foreach (uint pid in pids)
+        {
+            int h1 = set(f, pid, 0, 0, hs), h2 = set(f, pid, 0, 1, hs);          // eRender / eConsole と eMultimedia
+            if (h1 < 0 || h2 < 0) { bad++; Log("error pid " + pid + " 0x" + (h1 < 0 ? h1 : h2).ToString("x")); }
+        }
+        if (hs != IntPtr.Zero) WindowsDeleteString(hs);
+        Marshal.Release(f);
+        Console.WriteLine(bad == 0 ? "ok" : "partial " + bad);
+        return bad == 0 ? 0 : 4;
+    }
+
+    static int Mute(string device, bool on)
+    {
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorClass();
+        IMMDevice dev;
+        if (en.GetDevice(device, out dev) < 0) { Log("error device"); return 1; }
+        Guid iid = typeof(IAudioEndpointVolume).GUID; object o;
+        if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) < 0) { Log("error activate"); return 1; }
+        Guid ctx = Guid.Empty;
+        int hr = ((IAudioEndpointVolume)o).SetMute(on, ref ctx);
+        Console.WriteLine(hr >= 0 ? "ok" : "error");
+        return hr >= 0 ? 0 : 1;
+    }
+
     [MTAThread]
     static int Main(string[] args)
     {
+        if (args.Length >= 1 && (args[0] == "--route-state" || args[0] == "--route" || args[0] == "--mute"))
+        {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            if (args[0] == "--route-state") return RouteState();
+            if (args[0] == "--mute" && args.Length == 3) return Mute(args[1], args[2] == "1");
+            if (args[0] == "--route" && args.Length >= 3)
+            {
+                var pids = new List<uint>();
+                for (int i = 2; i < args.Length; i++) { uint v; if (uint.TryParse(args[i], out v) && v != 0) pids.Add(v); }
+                return Route(args[1], pids);
+            }
+            Log("usage: --route-state | --route ID|default PID... | --mute ID 1|0");
+            return 2;
+        }
         string exe = null; int pid = 0;
         for (int i = 0; i < args.Length; i++)
         {

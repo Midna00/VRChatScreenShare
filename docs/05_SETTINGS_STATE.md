@@ -59,3 +59,8 @@ YouTube HD リンク機能のデータは `%LOCALAPPDATA%\VRChatScreenShare\yout
 | `settings` / `selftest` / `diagnosis` / `speedtest` / `hotkeys` / `logs` ほか | `server._state` が足す |
 
 **状態に、秘密を入れない**: ワールドの名前、見せたくないウィンドウのタイトル(ラベルは、一般名に丸める)、Pinggy の鍵。例外は、`urls`(合言葉を含む。画面は、トークンで守られた、この PC 内)。
+
+## PC では鳴らさない(VRChat の中で聞く)
+
+- 設定: `quiet_local`(`auto` = VRChat の起動中だけ / `always` / `off`。既定 `auto`)、`quiet_device`(移す先の出力機器の ID。空 = 自動)。
+- `%LOCALAPPDATA%\VRChatScreenShare\audio_quiet.json`: 出力先を移したアプリの名前・移した先の機器・自分でミュートしたか。変える前に書き、元に戻したら消す。落ちたあとは、次の起動で戻す(そのアプリが起動したときに戻せる)。

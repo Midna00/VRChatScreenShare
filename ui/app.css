@@ -429,6 +429,7 @@ input[type="range"].mix-slider:focus-visible::-webkit-slider-thumb { box-shadow:
 pre#log { margin: 0; padding: 0.8571rem 1.1429rem; max-height: 14rem; overflow: auto; font: 0.8214rem/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-all; position: relative; }
 pre#log::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
 .faq details { position: relative; }
+.faq .guide-steps { margin: 0 1.1429rem 1rem 2.6rem; padding: 0; display: grid; gap: 0.4rem; color: var(--text-2); font: var(--t-sub); }
 .faq details + details::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
 .faq summary { padding: 0.8571rem 1.1429rem; min-height: 3.2857rem; cursor: pointer; font: var(--t-body); list-style: none; display: flex; align-items: center; gap: 0.5714rem; }
 .faq summary::-webkit-details-marker { display: none; }

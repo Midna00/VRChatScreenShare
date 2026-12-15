@@ -42,6 +42,7 @@ import hotkey
 import idleimage
 import music_overlay
 import paths
+import quiet
 import phonecam
 import pinggy
 import recorder
@@ -306,6 +307,8 @@ class Settings:
     yt_clipboard: bool = False   # YouTube: クリップボードの YouTube URL を自動で変換してコピーする
     yt_vrclog: bool = False      # YouTube: VRChat のログで再生しようとした YouTube URL を自動で変換する
     yt_auto_update: bool = True  # YouTube: 取得エンジン(yt-dlp / yt-dlp-ejs)を自動で更新する
+    quiet_local: str = "auto"    # PC では鳴らさない(VRChat の中で聞く): auto(VRChat が起動している間だけ) | always | off
+    quiet_device: str = ""       # 取り込むアプリを移す先の出力機器の ID(空 = 自動で選ぶ)
     yt_allow720: bool = False    # YouTube: 1080p がないとき 720p の HLS リンクを許可する
 
     @classmethod
@@ -378,6 +381,10 @@ class Settings:
             s.music_source = "auto"
         if s.lyric_style not in LYRIC_STYLES:
             s.lyric_style = "standard"
+        if s.quiet_local not in quiet.MODES:
+            s.quiet_local = "auto"
+        if not isinstance(s.quiet_device, str) or len(s.quiet_device) > 200:
+            s.quiet_device = ""
         if s.audio_eq_preset not in EQ_PRESETS and s.audio_eq_preset != "custom":
             s.audio_eq_preset = "flat"
         s.audio_eq_bands = _clean_eq_bands(s.audio_eq_bands)
@@ -859,6 +866,19 @@ def proccap_path() -> Optional[Path]:
         if cand.exists():
             return cand
     return None
+
+
+def run_proccap(args: list) -> tuple[int, str]:
+    """proccap.exe の短い操作(--route-state など)を実行する。見つからない・失敗は (-1, "")。"""
+    exe = proccap_path()
+    if not exe:
+        return -1, ""
+    try:
+        r = subprocess.run([str(exe), *args], capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        log.exception("proccap の操作に失敗しました")
+        return -1, ""
 
 
 def app_audio_supported() -> bool:
@@ -3996,6 +4016,7 @@ class Streamer:
         self._artist_file = d / "nowplaying_artist.txt"
         self._cover_file = d / "nowplaying_cover.png"
         self._lyric_file = d / "nowplaying_lyric.txt"
+        self._quiet = quiet.QuietLocal(run_proccap, paths.data_dir() / "audio_quiet.json")    # PC では鳴らさない(VRChat の中で聞く)
         self._lyric_offsets_file = paths.data_dir() / "lyric_offsets.json"    # 曲ごとの、歌詞のタイミングの調整(秒。正 = 遅らせる)
         self._lyric_offsets: Optional[dict[str, float]] = None                 # 初めて使うときに読む
         self._lyric2_file = d / "nowplaying_lyric2.txt"
@@ -4133,6 +4154,7 @@ class Streamer:
                 "tunnel_event": {"seq": self._tunnel_event_seq, "kind": self._tunnel_event_kind},
                 "rtsp_tunnel": {"state": self.rtsp_state, "changes": self._rt_changes,
                                 "expires_in": max(0, int(self._rt_expires - time.time())) if self._rt_expires else 0},
+                "quiet": self.quiet_view(),
                 "audio": {"mode": self.audio_mode, "device": self.audio_device, "level_db": level, "app_state": app_state,
                           "mix": mix, "audio_setting": self.settings.audio_device if self.settings else ""},
                 "music": {"track": self.now_playing, "spotify": self.spotify_found, "title": self.now_title,
@@ -4289,6 +4311,8 @@ class Streamer:
                     self.started_at = time.time()
             if self._gen == gen:
                 threading.Thread(target=self._watch, args=(gen,), daemon=True).start()
+                self._quiet.start(lambda: self.settings.quiet_local if self.settings else "off", self._quiet_target,
+                                  lambda: self.settings.quiet_device if self.settings else "")
             else:
                 self._cleanup_owned()
         finally:
@@ -6145,6 +6169,25 @@ class Streamer:
         return {"on": self._blackout_on, "active": bool(self._auto_hidden and self._hidden), "label": self._blackout_label,
                 "rules": len(self._blackout_rules)}
 
+    def _quiet_target(self) -> str:
+        """「PC では鳴らさない」の対象: いま音を取り込んでいるアプリ(アプリ単位で取り込んでいるときだけ)。"""
+        fd = self._feeder
+        return fd.exe if isinstance(fd, ProcessFeeder) and self.phase == "live" else ""
+
+    def set_quiet(self, mode: str, device: Optional[str] = None) -> None:
+        """「PC では鳴らさない」を変える。配信中なら、すぐ見直す。"""
+        kw: dict = {"quiet_local": mode}
+        if device is not None:
+            kw["quiet_device"] = device
+        self._set_settings(**kw)
+        if self.phase == "live":
+            s = self.settings
+            threading.Thread(target=lambda: self._quiet.tick(s.quiet_local, self._quiet_target(), s.quiet_device),
+                             daemon=True).start()
+
+    def quiet_view(self) -> dict:
+        return {"mode": self.settings.quiet_local if self.settings else "auto", **self._quiet.status}
+
     def control(self, action: str) -> tuple[bool, str]:
         if action == "mute":
             return self.toggle_mute()
@@ -7202,6 +7245,7 @@ class Streamer:
         if self._media_watcher:
             safe("曲名の取得", self._media_watcher.stop)
             self._media_watcher = None
+        safe("PC では鳴らさない(元に戻す)", self._quiet.stop)
         safe("ffmpeg", self._kill_ffmpeg)
         if self._wincap:
             safe("取り込み", self._wincap.stop)

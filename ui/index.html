@@ -277,6 +277,8 @@
               <span class="meter" aria-hidden="true"><i id="meter-bar"></i></span>
               <svg class="chev"><use href="#i-chev-r"/></svg>
             </a>
+            <label class="cell switch-cell" id="quiet-row" hidden><span class="cell-text"><span class="cell-label">PC では鳴らさない</span><span class="cell-sub" id="quiet-text"></span></span>
+              <input id="live-quiet" type="checkbox" role="switch" class="switch" aria-describedby="quiet-text"></label>
             <button type="button" class="cell choice" id="btn-resync">
               <span class="cell-icon"><svg class="ico"><use href="#i-sync"/></svg></span>
               <span class="cell-text"><span class="cell-label">音ズレを直す</span><span class="cell-sub" id="resync-sub" role="status">映像と音声の同期を合わせ直します(リンクは変わりません)。</span></span>
@@ -433,6 +435,41 @@
         </div>
         <p class="footnote" id="audio-hint">配信中も変えられます。アプリ・ミキサー・無音の間は、配信が止まりません。</p>
         <p class="footnote notice-inline" id="audio-msg" role="status" hidden></p>
+
+        <h2 class="group-title">PC では鳴らさない(VRChat の中で聞く)</h2>
+        <div class="group">
+          <label class="cell"><span class="cell-text"><span class="cell-label">PC のスピーカー</span><span class="cell-sub">共有しているアプリの音を、この PC では鳴らさず、VRChat の中でだけ聞きます(二重に聞こえるのを防ぎます)。</span></span>
+            <select id="set-quiet-mode" aria-label="PC では鳴らさない">
+              <option value="auto">VRChat の起動中は鳴らさない</option>
+              <option value="always">いつも鳴らさない</option>
+              <option value="off">PC でも鳴らす</option>
+            </select></label>
+          <label class="cell"><span class="cell-text"><span class="cell-label">音を移す先</span><span class="cell-sub">使っていない出力機器に、アプリの音を移してミュートします。配信には、音がそのまま入ります。</span></span>
+            <select id="set-quiet-device" aria-label="音を移す先"><option value="">自動で選ぶ</option></select></label>
+        </div>
+        <p class="footnote">アプリの音を選んだときと、音楽モードで使えます。配信を止めると、元に戻ります。</p>
+        <div class="group faq" id="quiet-guide">
+          <details><summary>これは何? (音が二重に聞こえるわけ)</summary>
+            <p>配信した音は、VRChat の中では数秒遅れて流れます。そのままだと、PC のスピーカーから「今の音」、VRChat から「数秒前の音」が流れて、同じ曲が二重に聞こえます。</p>
+            <p>この設定をオンにすると、共有しているアプリ(Spotify やブラウザーなど)の音だけを PC では鳴らさず、VRChat の中でだけ聞こえるようにします。みんなと同じタイミングで聞けます。VRChat の声や効果音は、今までどおり聞こえます。</p></details>
+          <details><summary>使い方 (かんたん 4 ステップ)</summary>
+            <ol class="guide-steps">
+              <li>「PC のスピーカー」を「VRChat の起動中は鳴らさない」にします(はじめからこの設定です)。</li>
+              <li>Spotify やブラウザーで、音楽や動画を流します。</li>
+              <li>このアプリで配信を始め、VRChat のプレイヤーにリンクを貼ります。</li>
+              <li>PC からの音が止まり、VRChat の中から聞こえれば完了です。ホームの「PC では鳴らさない」に、今の状態が出ます。</li>
+            </ol></details>
+          <details><summary>「音を移す先」って?</summary>
+            <p>PC の音は、ふつう「スピーカー」や「ヘッドホン」に出ます。この設定は、共有しているアプリの音だけを、ふだん使っていない別の出力(たとえば Steam が入れる「Steam Streaming Speakers」や、モニターの HDMI の音声)へ移して、そこを消音にします。配信には、音がそのまま入ります。</p>
+            <p>ふつうは「自動で選ぶ」のままで大丈夫です。「(おすすめ)」と付いたものが、音が出ない出力です。ヘッドホンや VR ヘッドセットを選ぶと、そこから聞こえてしまうので、選ばないでください。</p></details>
+          <details><summary>「音を出さない出力機器がありません」と出たら</summary>
+            <p>移す先にできる出力が、この PC に見つからない状態です。次のどれかで使えるようになります。</p>
+            <ol class="guide-steps">
+              <li>モニターを HDMI か DisplayPort でつないでいるなら、モニターの音声が出力として使えます。「音を移す先」の一覧に出ていれば、それを選んでください。</li>
+              <li>Steam を入れている人は、Steam を起動すると「Steam Streaming Speakers」が使えることがあります。</li>
+              <li>どれもないときは、「PC でも鳴らす」にして、PC の音量を下げるか、ヘッドホンを外して VRChat の音だけを聞いてください。</li>
+            </ol></details>
+        </div>
 
         <div id="mixer" hidden>
           <h2 class="group-title">アプリごとの音量</h2>
@@ -753,6 +790,12 @@
             <p>管理者権限のアプリや、保護された画面(DRM の動画など)は取り込めません。ウィンドウで黒いときは、「画面」を選んでください。</p></details>
           <details><summary>音が出ない / 響く</summary>
             <p>まず「映像」の「テスト映像を使う」をオンにして配信し、VRChat で再生してください。1 秒ごとに「ピッ」と鳴ります。聞こえるなら、配信と再生の経路は正常なので、「音声」で、ゲームの音が流れているアプリを選び直します。聞こえないなら、プレイヤーの音量・ミュートや、ワールド側のスピーカーを確認してください。響くときは、取り込む音を「ミキサー」かアプリにしてください(ミキサーは VRChat の音を取り込みません。「PC 全体の音」には VRChat の音も入ります)。</p></details>
+          <details><summary>音楽や動画の音が、二重に聞こえる</summary>
+            <p>PC から鳴る音と、VRChat の中で数秒遅れて流れる音が、重なって聞こえています。「音声」の「PC では鳴らさない(VRChat の中で聞く)」を「VRChat の起動中は鳴らさない」にしてください(はじめからこの設定です)。配信中なら、ホームの「PC では鳴らさない」をオンにしても同じです。</p>
+            <p>ホームに「使えません」と出るときは、その理由が一緒に出ます。「PC の音をまるごと取り込んでいる」ときは、「音声」で、流したいアプリを選んでください。</p></details>
+          <details><summary>配信のあと、アプリの音が PC から出ない</summary>
+            <p>ふつうは、配信を止めると自動で元に戻ります。アプリが途中で閉じたときは、次にこのアプリを起動したときに戻ります。</p>
+            <p>それでも戻らないときは、Windows の「設定」→「システム」→「サウンド」→「音量ミキサー」を開き、いちばん下の「リセット」を押してください。アプリごとの出力先が、すべて元に戻ります。</p></details>
           <details><summary>遅れが大きい</summary>
             <p>「画質」で「遅延を小さくする」をオンにしてください(既定でオンです)。同じ LAN の人は、「ほかのリンク」の RTSP を使うと、さらに小さくなります。</p></details>
         </div>

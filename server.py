@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 import app_updater
 import engine
+import quiet
 import follow
 import hotkey
 import idleimage
@@ -345,11 +346,12 @@ class AppServer:
         routes_get = {"/api/ping": self._ping, "/api/state": self._state, "/api/devices": self._devices,
                       "/api/sessions": self._sessions, "/api/components": self._components, "/api/profiles": self._profiles,
                       "/api/idle-image": self._idle_image, "/api/app-update": self._app_update,
-                      "/api/phonecam/qr": self._phonecam_qr, "/api/yt": self._yt_state}
+                      "/api/phonecam/qr": self._phonecam_qr, "/api/yt": self._yt_state,
+                      "/api/quiet/devices": self._quiet_devices}
         routes_post = {"/api/start": self._start, "/api/stop": self._stop, "/api/settings": self._save,
                        "/api/copy": self._copy, "/api/dismiss": self._dismiss, "/api/selftest": self._selftest,
                        "/api/refresh": self._refresh, "/api/quit": self._quit,
-                       "/api/audio": self._audio, "/api/mixer": self._mixer, "/api/music-look": self._music_look,
+                       "/api/audio": self._audio, "/api/mixer": self._mixer, "/api/music-look": self._music_look, "/api/quiet": self._quiet,
                        "/api/components/check": self._components_check, "/api/components/auto": self._auto_update,
                        "/api/app-update/check": self._app_update_check, "/api/app-update/apply": self._app_update_apply,
                        "/api/open-sound-settings": self._open_sound_settings, "/api/speedtest": self._speedtest,
@@ -807,6 +809,23 @@ class AppServer:
     def _persist(self) -> None:
         if self.settings.source != "test":
             save_settings(self.settings)
+
+    def _quiet(self, body: dict) -> tuple[int, dict]:
+        """「PC では鳴らさない(VRChat の中で聞く)」を変える。配信中でも使え、すぐ見直す。"""
+        mode = body.get("mode", self.settings.quiet_local)
+        device = body.get("device")
+        if mode not in quiet.MODES or (device is not None and (not isinstance(device, str) or len(device) > 200)):
+            return 400, {"ok": False, "error": "値が正しくありません"}
+        patch = {"quiet_local": mode, **({"quiet_device": device} if device is not None else {})}
+        self.settings = replace(self.settings, **patch)
+        self._persist()
+        self.streamer.set_quiet(mode, device)
+        return 200, {"ok": True, "msg": "", "error": "", "settings": asdict(self.settings)}
+
+    def _quiet_devices(self, _q) -> dict:
+        """移す先に選べる出力機器(既定の機器以外)。"""
+        rc, out = engine.run_proccap(["--route-state"])
+        return {"ok": rc == 0, "devices": quiet.candidates(quiet.parse_state(out)[0]) if rc == 0 else []}
 
     def _music_look(self, body: dict) -> tuple[int, dict]:
         """音楽の画面の見た目(デザイン・演出)を変える。配信中でも使え、配信中の画面に、すぐ映る。"""
