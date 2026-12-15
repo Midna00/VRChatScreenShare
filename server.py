@@ -35,7 +35,7 @@ import selftest
 import diagnose
 import youtube
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 APP_TITLE = "VRChat 画面配信"
 CREATE_NO_WINDOW = 0x08000000
 MAX_BODY = 64 * 1024
