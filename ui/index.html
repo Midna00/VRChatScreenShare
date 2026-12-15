@@ -649,25 +649,25 @@
               </select></label>
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">歌詞を表示する</span><span class="cell-sub">曲名・アーティスト・曲の長さを lrclib.net に送って、歌詞を探します。</span></span>
               <input id="set-lyrics" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell"><span class="cell-text"><span class="cell-label">歌詞のデザイン</span><span class="cell-sub">VR 内の遠いスクリーンでも読みやすい大文字やカラオケ風を選べます。</span></span>
-              <select id="set-lyric-style" aria-label="歌詞のデザイン">
-                <option value="standard">標準</option>
-                <option value="large">大文字(VR 遠距離向け)</option>
-                <option value="karaoke">カラオケ風ハイライト</option>
-                <option value="side">横並びワイド</option>
+            <label class="cell"><span class="cell-text"><span class="cell-label">画面のデザイン</span><span class="cell-sub">配信に映る音楽の画面の並べ方です。歌詞が見つからない曲では、「歌詞を大きく」「カラオケ風」も「標準」の並べ方になります。</span></span>
+              <select id="set-lyric-style" aria-label="画面のデザイン">
+                <option value="standard">標準(左にジャケット、右に曲名と歌詞)</option>
+                <option value="large">歌詞を大きく(VR の遠いスクリーン向け)</option>
+                <option value="karaoke">カラオケ風(ジャケットの色のカードに歌詞)</option>
+                <option value="side">ジャケットを中央に</option>
               </select></label>
           </div>
           <h2 class="group-title">ビジュアル演出</h2>
           <div class="group">
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ジャケットぼかし背景</span><span class="cell-sub">曲のジャケット画像をぼかしたグラデーション背景にします。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ジャケットぼかし背景</span><span class="cell-sub">曲のジャケット画像を大きくぼかした背景にし、ゆっくり動かします。オフのときは、ジャケットの色の光の背景です(「カラオケ風」は、いつも色のカード)。</span></span>
               <input id="set-music-blur" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ジャケットの色をテーマにする</span><span class="cell-sub">ジャケットの代表色を取り出し、背景グラデーション・波形・再生バー・歌詞の縁取りへ自動で反映します。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ジャケットの色をテーマにする</span><span class="cell-sub">ジャケットの代表色を取り出し、背景・波形・再生バー・「再生中」の表示へ自動で反映します。</span></span>
               <input id="set-music-theme" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ビートに合わせて動かす</span><span class="cell-sub">低音の拍に合わせてジャケットを少し拡大し、背景の光を柔らかく明滅させます。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">ビートに合わせて動かす</span><span class="cell-sub">低音の拍に合わせて、ジャケットの後ろの光を柔らかく明滅させます。</span></span>
               <input id="set-music-beat" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">曲切り替えアニメーション</span><span class="cell-sub">曲が変わるとジャケットのクロスフェード・曲名のスライドイン・「NEXT」表示を 1.5 秒入れます。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">曲切り替えアニメーション</span><span class="cell-sub">曲が変わるとジャケットと背景のクロスフェード・曲名のスライドイン・「NEXT」表示を 1.5 秒入れます。歌詞の行が変わるときも、上へ流れるように切り替えます。</span></span>
               <input id="set-music-trans" type="checkbox" role="switch" class="switch"></label>
-            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">再生バーと曲の時間を表示</span><span class="cell-sub">曲の進行バーと経過時間・残り時間を表示します。</span></span>
+            <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">再生バーと曲の時間を表示</span><span class="cell-sub">曲の進行バーと、その下に経過時間・残り時間を表示します。</span></span>
               <input id="set-music-progress" type="checkbox" role="switch" class="switch"></label>
             <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">波形ビジュアライザー</span><span class="cell-sub">音楽に合わせてリアルタイムに動く波形を重ねます。</span></span>
               <input id="set-music-vis" type="checkbox" role="switch" class="switch"></label>

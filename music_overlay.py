@@ -4,10 +4,12 @@ Windows 標準の GDI (DrawTextW + AlphaBlend + システムの FontLink / Unisc
 日本語・韓国語(ハングル)・中国語(簡体字/繁体字)・キリル文字・タイ語・アラビア語・欧文が
 同じ 1 行に混在していても文字化け(豆腐化)せず、追加ライブラリなしで高速に描画できる。
 
+配信の画面(MusicCanvas)は、Apple Music・Spotify・テレビ向けの音楽画面の要素を取り入れたデザイン(下の説明を参照)。
 追加演出(すべて個別オン/オフ可能):
-- ジャケット代表色テーマ(2〜3 色抽出・背景グラデーション・波形・再生バー・歌詞アクセントへ反映、曲間で滑らかに補間)
-- ビート連動演出(48kHz PCM の低音 RMS / 拍検知でジャケットを少し拡大・背景を柔らかく明滅)
-- 曲切り替え演出(ジャケットのクロスフェード・曲名のスライドイン・「NEXT」バッジ 1.5 秒表示)
+- ジャケット代表色テーマ(背景・波形・再生バー・「再生中」の色へ反映、曲間で滑らかに補間)
+- ビート連動演出(低音の拍で、ジャケットの後ろの光が明滅し、波形が動く)
+- 曲切り替え演出(背景とジャケットのクロスフェード・曲名のスライドイン・「NEXT」の札・歌詞の行が上へ流れる)
+render_overlay_png / cover_layout は、MusicCanvas を使えないときの予備の経路(ffmpeg のフィルター)用。
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ log = logging.getLogger("vrcshare.music_overlay")
 
 W, H = 1280, 720
 BG_W, BG_H = 64, 36
-COVER_PX = 320
+COVER_PX = 480
 LYRIC_STYLES = ("standard", "large", "karaoke", "side")
 RGB = tuple[int, int, int]
 Palette = tuple[RGB, RGB, RGB]  # (bg_dark, accent_primary, accent_secondary)
@@ -113,6 +115,8 @@ def _init_win32() -> tuple:
         gdi32.StretchBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                      wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.DWORD]
         gdi32.StretchBlt.restype = wt.BOOL
+        gdi32.SetTextCharacterExtra.argtypes = [wt.HDC, ctypes.c_int]
+        gdi32.GetTextExtentPoint32W.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.SIZE)]
         user32.DrawTextW.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.RECT), wt.UINT]
         user32.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
         msimg32.AlphaBlend.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -671,150 +675,393 @@ def load_cover_bgra(src_path: Path, ffmpeg: str, size: int = COVER_PX) -> Option
     return None
 
 
-def make_placeholder_bgra(size: int = COVER_PX, rgb: RGB = (44, 44, 48)) -> bytes:
-    """ジャケット未取得時のプレースホルダ BGRA(暗めグラデーション＋音符シルエット風フレーム)。"""
+def make_placeholder_bgra(size: int = COVER_PX, rgb: RGB = (52, 52, 60)) -> bytes:
+    """ジャケットが無いときの画像(上が少し明るい、落ち着いたグラデーション)。音符は描画時に重ねる。"""
     buf = bytearray(size * size * 4)
     r0, g0, b0 = rgb
     for y in range(size):
-        k = 0.85 + 0.30 * (1.0 - y / max(1, size - 1))
-        br, bg, bb = _clamp8(r0 * k), _clamp8(g0 * k), _clamp8(b0 * k)
-        row = bytes((bb, bg, br, 255)) * size
-        buf[y * size * 4:(y + 1) * size * 4] = row
+        k = 1.12 - 0.42 * (y / max(1, size - 1))
+        buf[y * size * 4:(y + 1) * size * 4] = bytes((_clamp8(b0 * k), _clamp8(g0 * k), _clamp8(r0 * k), 255)) * size
     return bytes(buf)
 
 
-def make_bg_bgra(cover_bgra: Optional[bytes], cov_size: int, palette: Palette,
-                 use_blur: bool = True, use_theme: bool = True) -> bytes:
-    """64×36 の背景 BGRA を生成する(GDI StretchBlt HALFTONE で 1280×720 へ滑らか拡大する)。"""
-    bg_dark, acc1, acc2 = palette if use_theme else NEUTRAL_PALETTE
-    # 1) テーマ色ベースの斜めグラデーションを作る
-    base = bytearray(BG_W * BG_H * 4)
-    c_tl = lerp_rgb(bg_dark, acc1, 0.24 if use_theme else 0.0)
-    c_br = lerp_rgb(bg_dark, acc2, 0.22 if use_theme else 0.0)
-    for y in range(BG_H):
-        vy = y / max(1, BG_H - 1)
-        for x in range(BG_W):
-            vx = x / max(1, BG_W - 1)
-            t = 0.5 * vx + 0.5 * vy
-            r, g, b = lerp_rgb(c_tl, c_br, t)
-            # 画面中央上部(ジャケット裏)に柔らかな放射グローを足す
-            dx = (vx - 0.5) * 1.4
-            dy = (vy - 0.32) * 1.6
-            glow = max(0.0, 1.0 - math.hypot(dx, dy)) ** 2 * (0.20 if use_theme else 0.05)
-            r = _clamp8(r + acc1[0] * glow)
-            g = _clamp8(g + acc1[1] * glow)
-            b = _clamp8(b + acc1[2] * glow)
-            off = (y * BG_W + x) * 4
-            base[off] = b
-            base[off + 1] = g
-            base[off + 2] = r
-            base[off + 3] = 255
-
-    if not use_blur or not cover_bgra or cov_size <= 0 or len(cover_bgra) < cov_size * cov_size * 4:
-        return bytes(base)
-
-    # 2) ジャケット中央 16:9 領域を 64×36 へ縮小し、2 パスの 3×3 ボックスぼかしを適用
-    crop_h = max(1, int(cov_size * 9 / 16))
-    y0 = max(0, (cov_size - crop_h) // 2)
-    grid = [[(0.0, 0.0, 0.0)] * BG_W for _ in range(BG_H)]
-    for y in range(BG_H):
-        sy = min(cov_size - 1, y0 + int(y * crop_h / BG_H))
-        for x in range(BG_W):
-            sx = min(cov_size - 1, int(x * cov_size / BG_W))
-            off = (sy * cov_size + sx) * 4
-            grid[y][x] = (float(cover_bgra[off + 2]), float(cover_bgra[off + 1]), float(cover_bgra[off]))
-
-    for _ in range(2):
-        nxt = [[(0.0, 0.0, 0.0)] * BG_W for _ in range(BG_H)]
-        for y in range(BG_H):
-            y_lo = max(0, y - 1)
-            y_hi = min(BG_H - 1, y + 1)
-            for x in range(BG_W):
-                x_lo = max(0, x - 1)
-                x_hi = min(BG_W - 1, x + 1)
-                sr = sg = sb = 0.0
-                cnt = 0
-                for yy in range(y_lo, y_hi + 1):
-                    row = grid[yy]
-                    for xx in range(x_lo, x_hi + 1):
-                        cr, cg, cb = row[xx]
-                        sr += cr
-                        sg += cg
-                        sb += cb
-                        cnt += 1
-                nxt[y][x] = (sr / cnt, sg / cnt, sb / cnt)
-        grid = nxt
-
-    # ぼかしたジャケット(暗め 42%)とテーマグラデーション(58% / 無テーマ時は暗め 100%)を合成
-    blend_theme = 0.48 if use_theme else 0.15
-    for y in range(BG_H):
-        row = grid[y]
-        for x in range(BG_W):
-            cr, cg, cb = row[x]
-            off = (y * BG_W + x) * 4
-            br, bg, bb = base[off + 2], base[off + 1], base[off]
-            # ジャケット自体は黒 58% で落ち着かせて白文字の可読性を確保
-            dr, dg, db = cr * 0.42, cg * 0.42, cb * 0.42
-            base[off + 2] = _clamp8(dr * (1.0 - blend_theme) + br * blend_theme)
-            base[off + 1] = _clamp8(dg * (1.0 - blend_theme) + bg * blend_theme)
-            base[off] = _clamp8(db * (1.0 - blend_theme) + bb * blend_theme)
-            base[off + 3] = 255
-    return bytes(base)
+# ======================================================================
+# 音楽モードの画面(MusicCanvas)
+# 取り入れた要素:
+#   Apple Music     : ジャケットを大きくぼかした背景が、ゆっくり動く / 角丸と柔らかい影の大きなジャケット /
+#                     今の歌詞は白く太く、次の行は薄く / 再生バーの下に経過時間と「-残り時間」/ 歌詞の行が上へ流れる
+#   Spotify         : 歌詞を、ジャケットの色のカードに大きく出す(カラオケ風)/ 次の行は暗い色 / 「再生中」の小さなイコライザー
+#   テレビ向けの画面: 左にジャケット、右に大きな曲名(VR の遠いスクリーンでも読める)
+# 配信の画質(720p・低いビットレート)でも崩れないよう、細い線・細かい模様・強い縁取りは使わない。
+# ======================================================================
+PAN_X, PAN_Y = 32, 18                       # 背景をゆっくり動かす幅
+BGF_W, BGF_H = W + PAN_X * 2, H + PAN_Y * 2
+_UI_FONT = "Yu Gothic UI"
+_DT_RIGHT = 0x00000002
+_EQ_W = 18                                  # 「再生中」のイコライザーの幅(文字の左)
+_SMALL_BG = (96, 54)                        # 代表色の背景は小さく作り、ffmpeg でなめらかに広げる
 
 
-def _make_pulse_glow_bgra(rgb: RGB) -> bytes:
-    """ビート連動で背景にふわっと重ねる 64×36 のプリマルチプライド放射グロー BGRA。"""
-    r, g, b = rgb
-    buf = bytearray(BG_W * BG_H * 4)
-    for y in range(BG_H):
-        vy = (y / max(1, BG_H - 1) - 0.36) * 1.5
-        for x in range(BG_W):
-            vx = (x / max(1, BG_W - 1) - 0.5) * 1.35
-            d = math.hypot(vx, vy)
-            a = max(0.0, 1.0 - d) ** 1.8
-            a8 = _clamp8(a * 255.0)
-            off = (y * BG_W + x) * 4
-            buf[off] = (b * a8) // 255
-            buf[off + 1] = (g * a8) // 255
-            buf[off + 2] = (r * a8) // 255
-            buf[off + 3] = a8
-    return bytes(buf)
+def _pm(rgb: RGB, alpha: int) -> RGB:
+    """プリマルチプライドの色(AlphaBlend の AC_SRC_ALPHA 用)。"""
+    a = max(0, min(255, int(alpha)))
+    return (rgb[0] * a // 255, rgb[1] * a // 255, rgb[2] * a // 255)
 
 
-def _render_premul_text_bgra(
-    gdi32, user32,
-    title: str, artist: str, lyric1: str, lyric2: str,
-    pos: Optional[float], end: float,
-    show_progress: bool, show_lyrics: bool, style: str, has_extras: bool,
-    app_label: str, part: str, accent_rgb: Optional[RGB], next_badge: bool,
-) -> bytes:
-    """指定パート('header' または 'body')を 1280×720 プリマルチプライド BGRA バイト列に描画する。"""
-    hdc_col, bmp_col, old_col, bits_col = _make_dib(gdi32, W, H)
-    hdc_alp, bmp_alp, old_alp, bits_alp = _make_dib(gdi32, W, H)
+def _luma(rgb: RGB) -> float:
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+
+
+def _measure(user32, hdc: int, text: str, w: int, multi: bool) -> tuple[int, int]:
+    rc = wt.RECT(0, 0, max(1, int(w)), 0)
+    fl = _DT_CALCRECT | _DT_NOPREFIX | (_DT_WORDBREAK if multi else _DT_SINGLELINE)
+    user32.DrawTextW(hdc, text, -1, ctypes.byref(rc), fl)
+    return rc.right - rc.left, rc.bottom - rc.top
+
+
+def _make_font(gdi32, size: int, weight: int) -> int:
+    return gdi32.CreateFontW(-int(size), 0, 0, 0, int(weight), 0, 0, 0, _DEFAULT_CHARSET, 0, 0,
+                             _ANTIALIASED_QUALITY, 0, _UI_FONT)
+
+
+def _text_width(gdi32, user32, hdc: int, text: str, size: int, weight: int, tracking: int = 0) -> int:
+    hfont = _make_font(gdi32, size, weight)
+    old = gdi32.SelectObject(hdc, hfont)
+    gdi32.SetTextCharacterExtra(hdc, tracking)
     try:
-        _draw_music_text_into(
-            gdi32, user32, hdc_col, hdc_alp,
-            title=title, artist=artist, lyric1=lyric1, lyric2=lyric2,
-            pos=pos, end=end, show_progress=show_progress, show_lyrics=show_lyrics,
-            style=style, has_extras=has_extras, app_label=app_label, part=part,
-            accent_rgb=accent_rgb, next_badge=next_badge,
-        )
-        n = W * H * 4
-        out = bytearray((ctypes.c_ubyte * n).from_address(bits_col.value))
-        raw_alp = bytes((ctypes.c_ubyte * n).from_address(bits_alp.value))
-        out[3::4] = raw_alp[0::4]
+        sz = wt.SIZE()
+        gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(sz))   # 字間(SetTextCharacterExtra)も含む
+        return int(sz.cx)
+    finally:
+        gdi32.SetTextCharacterExtra(hdc, 0)
+        gdi32.SelectObject(hdc, old)
+        gdi32.DeleteObject(hfont)
+
+
+def _pm_text(gdi32, user32, hc: int, ha: int, text: str, x: int, y: int, w: int, h: int, size: int,
+             rgb: RGB, alpha: int = 255, weight: int = 700, align: str = "left", lines: int = 1,
+             min_size: int = 0, shadow: int = 0, tracking: int = 0, valign: str = "top") -> tuple[int, int, int, int]:
+    """文字を、色(プリマルチプライド)と不透明度の 2 枚の DC に描く。入りきらないときは小さくし、最後は「…」。
+
+    描いた範囲 (x1, y1, x2, y2) を返す。何も描かないときは (x, y, x, y)。
+    """
+    text = (text or "").strip()
+    if not text or w <= 0 or h <= 0:
+        return (x, y, x, y)
+    size = int(size)
+    floor = int(min_size or size)
+    multi = lines > 1
+    while True:
+        hfont = _make_font(gdi32, size, weight)
+        old_c = gdi32.SelectObject(hc, hfont)
+        old_a = gdi32.SelectObject(ha, hfont)
+        gdi32.SetTextCharacterExtra(hc, tracking)
+        gdi32.SetTextCharacterExtra(ha, tracking)
+        lh = _measure(user32, ha, "Ag", 10000, False)[1]
+        tw, th = _measure(user32, ha, text, w, multi)
+        fits = (th <= lh * lines + 1) if multi else (tw <= w)
+        if fits or size <= floor:
+            break
+        gdi32.SelectObject(hc, old_c)
+        gdi32.SelectObject(ha, old_a)
+        gdi32.DeleteObject(hfont)
+        size = max(floor, int(size * 0.92))
+    try:
+        box_h = min(th, lh * lines) if multi else lh
+        tw = min(tw, w)
+        top = y + ((h - box_h) // 2 if valign == "center" else 0)
+        left = x + ((w - tw) // 2 if align == "center" else (w - tw if align == "right" else 0))
+        fl = _DT_NOPREFIX | _DT_END_ELLIPSIS | {"center": _DT_CENTER, "right": _DT_RIGHT}.get(align, _DT_LEFT)
+        fl |= _DT_WORDBREAK if multi else _DT_SINGLELINE
+        if shadow > 0:
+            # 黒い縁取りではなく、下に落ちる薄い影(明るいジャケットの上でも読める)
+            gdi32.SetTextColor(hc, 0)
+            gdi32.SetTextColor(ha, _colorref((shadow, shadow, shadow)))
+            for dx, dy in ((0, 2), (1, 2), (-1, 2), (0, 3)):
+                for hdc in (hc, ha):
+                    rc = wt.RECT(x + dx, top + dy, x + w + dx, top + box_h + dy)
+                    user32.DrawTextW(hdc, text, -1, ctypes.byref(rc), fl)
+        gdi32.SetTextColor(hc, _colorref(_pm(rgb, alpha)))
+        gdi32.SetTextColor(ha, _colorref((alpha, alpha, alpha)))
+        for hdc in (hc, ha):
+            rc = wt.RECT(x, top, x + w, top + box_h)
+            user32.DrawTextW(hdc, text, -1, ctypes.byref(rc), fl)
+        return (left, top, left + tw, top + box_h)
+    finally:
+        gdi32.SetTextCharacterExtra(hc, 0)
+        gdi32.SetTextCharacterExtra(ha, 0)
+        gdi32.SelectObject(hc, old_c)
+        gdi32.SelectObject(ha, old_a)
+        gdi32.DeleteObject(hfont)
+
+
+def _direct_text(gdi32, user32, hdc: int, text: str, x: int, y: int, w: int, h: int, size: int,
+                 rgb: RGB, weight: int = 600, align: str = "left") -> None:
+    """不透明な画面へ直接描く(毎フレーム変わる小さな文字用)。"""
+    if not text:
+        return
+    hfont = _make_font(gdi32, size, weight)
+    old = gdi32.SelectObject(hdc, hfont)
+    try:
+        gdi32.SetTextColor(hdc, _colorref(rgb))
+        rc = wt.RECT(x, y, x + w, y + h)
+        fl = _DT_NOPREFIX | _DT_SINGLELINE | _DT_VCENTER | {"center": _DT_CENTER, "right": _DT_RIGHT}.get(align, _DT_LEFT)
+        user32.DrawTextW(hdc, text, -1, ctypes.byref(rc), fl)
+    finally:
+        gdi32.SelectObject(hdc, old)
+        gdi32.DeleteObject(hfont)
+
+
+def _render_layer(gdi32, w: int, h: int, draw: Callable[[int, int], None]) -> bytes:
+    """w×h のプリマルチプライド BGRA を作る。draw(hdc_color, hdc_alpha) が中身を描く。"""
+    hc, bc, oc, bits_c = _make_dib(gdi32, w, h)
+    ha, ba, oa, bits_a = _make_dib(gdi32, w, h)
+    try:
+        draw(hc, ha)
+        n = w * h * 4
+        out = bytearray((ctypes.c_ubyte * n).from_address(bits_c.value))
+        out[3::4] = bytes((ctypes.c_ubyte * n).from_address(bits_a.value))[0::4]
         return bytes(out)
     finally:
-        _free_dib(gdi32, hdc_col, bmp_col, old_col)
-        _free_dib(gdi32, hdc_alp, bmp_alp, old_alp)
+        _free_dib(gdi32, hc, bc, oc)
+        _free_dib(gdi32, ha, ba, oa)
+
+
+def _resize_bgra(gdi32, src: bytes, sw: int, sh: int, dw: int, dh: int) -> bytearray:
+    """GDI の HALFTONE でなめらかに拡大・縮小する。"""
+    shdc, sbmp, sold, sbits = _make_dib(gdi32, sw, sh)
+    dhdc, dbmp, dold, dbits = _make_dib(gdi32, dw, dh)
+    try:
+        ctypes.memmove(sbits.value, src, sw * sh * 4)
+        gdi32.SetStretchBltMode(dhdc, _HALFTONE)
+        gdi32.SetBrushOrgEx(dhdc, 0, 0, None)
+        gdi32.StretchBlt(dhdc, 0, 0, dw, dh, shdc, 0, 0, sw, sh, _SRCCOPY)
+        return bytearray((ctypes.c_ubyte * (dw * dh * 4)).from_address(dbits.value))
+    finally:
+        _free_dib(gdi32, shdc, sbmp, sold)
+        _free_dib(gdi32, dhdc, dbmp, dold)
+
+
+def _ffmpeg_bgra(ffmpeg: str, src: bytes, sw: int, sh: int, vf: str, ow: int, oh: int) -> Optional[bytes]:
+    """BGRA の生データを ffmpeg のフィルターに通して、ow×oh の BGRA を 1 枚受け取る。"""
+    if not ffmpeg or not Path(ffmpeg).is_file():
+        return None
+    try:
+        r = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error",
+             "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{sw}x{sh}", "-i", "pipe:0",
+             "-vf", f"{vf},format=bgra", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
+            input=src, capture_output=True, timeout=8, creationflags=_CREATE_NO_WINDOW,
+        )
+        if r.returncode == 0 and len(r.stdout) == ow * oh * 4:
+            return r.stdout
+    except Exception:  # noqa: BLE001
+        log.debug("背景の生成に失敗しました", exc_info=True)
+    return None
+
+
+def _mean_rgb(bgra: bytes, step_px: int = 997) -> RGB:
+    n = len(bgra) // 4
+    if n <= 0:
+        return (0, 0, 0)
+    sr = sg = sb = cnt = 0
+    for p in range(0, n, max(1, step_px)):
+        o = p * 4
+        sb += bgra[o]
+        sg += bgra[o + 1]
+        sr += bgra[o + 2]
+        cnt += 1
+    return (sr // cnt, sg // cnt, sb // cnt)
+
+
+def _small_bg(palette: Palette, mode: str) -> bytes:
+    """代表色の小さな背景(mesh: 色の光が 2〜3 か所にじむ / card: 歌詞のカード)。"""
+    sw, sh = _SMALL_BG
+    bg_dark, acc1, acc2 = palette
+    if mode == "card":
+        cands = [colorsys.rgb_to_hsv(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0) for c in (acc1, acc2)]
+        cands = [c for c in cands if c[1] >= 0.12]
+        if not cands:
+            top, bottom = (62, 62, 70), (40, 40, 47)
+        else:
+            # 暗くした黄・橙は茶色に見える(Spotify のカードの鮮やかさが出ない)ので、もう一方の色を優先する
+            pick = next((c for c in cands if not (0.04 <= c[0] <= 0.18)), None)
+            h1, s1, _ = pick or cands[0]
+            v = 0.52 if pick else 0.62
+            top = _hsv_to_rgb8(h1, max(0.50, min(0.80, s1)), v)
+            bottom = _hsv_to_rgb8(h1 + 0.02, max(0.55, min(0.85, s1 * 1.05)), v - 0.14)
+        blobs = ((0.88, 0.85, 0.75, acc2, 0.12),)
+    else:
+        top = bottom = lerp_rgb(bg_dark, (0, 0, 0), 0.25)
+        blobs = ((0.18, 0.22, 0.70, acc1, 0.40), (0.86, 0.82, 0.75, acc2, 0.34), (0.70, 0.12, 0.45, acc1, 0.16))
+    buf = bytearray(sw * sh * 4)
+    for y in range(sh):
+        vy = y / (sh - 1)
+        base = lerp_rgb(top, bottom, vy)
+        for x in range(sw):
+            vx = x / (sw - 1)
+            r, g, b = float(base[0]), float(base[1]), float(base[2])
+            for bx, by, rad, col, k in blobs:
+                d = math.hypot((vx - bx) * 1.78, vy - by) / rad
+                if d < 1.0:
+                    t = (1.0 - d) ** 2 * k
+                    r += (col[0] - r) * t
+                    g += (col[1] - g) * t
+                    b += (col[2] - b) * t
+            o = (y * sw + x) * 4
+            buf[o], buf[o + 1], buf[o + 2], buf[o + 3] = _clamp8(b), _clamp8(g), _clamp8(r), 255
+    return bytes(buf)
+
+
+def make_canvas_bg(ffmpeg: str, cover: Optional[bytes], palette: Palette, mode: str) -> bytes:
+    """BGF_W×BGF_H の背景 BGRA。mode: blur(ジャケットをぼかす)/ mesh(代表色の光)/ card(歌詞のカード)。"""
+    if mode == "blur" and cover and len(cover) >= COVER_PX * COVER_PX * 4:
+        # 明るいジャケットほど暗くして、白い文字が読める明るさにそろえる
+        lum = _luma(_mean_rgb(cover, 211)) / 255.0
+        k = max(0.26, min(0.62, 0.30 / max(lum, 0.05)))
+        vf = (f"scale=336:189:force_original_aspect_ratio=increase:flags=bicubic,crop=336:189,"
+              f"gblur=sigma=14:steps=3,scale={BGF_W}:{BGF_H}:flags=bicubic,hue=s=1.35,"
+              f"colorchannelmixer=rr={k:.3f}:gg={k:.3f}:bb={k:.3f},vignette=angle=0.5")
+        out = _ffmpeg_bgra(ffmpeg, cover[:COVER_PX * COVER_PX * 4], COVER_PX, COVER_PX, vf, BGF_W, BGF_H)
+        if out is not None:
+            return out
+        mode = "mesh"
+    small = _small_bg(palette, "card" if mode == "card" else "mesh")
+    sw, sh = _SMALL_BG
+    out = _ffmpeg_bgra(ffmpeg, small, sw, sh, f"scale={BGF_W}:{BGF_H}:flags=bicubic,gblur=sigma=18", BGF_W, BGF_H)
+    if out is not None:
+        return out
+    with _GDI_LOCK:
+        gdi32, _ = _init_win32()
+        return bytes(_resize_bgra(gdi32, small, sw, sh, BGF_W, BGF_H))
+
+
+def _soft_rect_bgra(size: int, margin: int, rgb: RGB, amax: int) -> tuple[bytes, int]:
+    """角の丸いジャケットの下に敷く、柔らかい影・光(半分の大きさで作り、描くときに 2 倍にする)。"""
+    s2 = (size + margin * 2) // 2
+    m2 = max(1, margin // 2)
+    inner = s2 - m2 * 2
+    prof = []
+    for i in range(s2):
+        d = max(m2 - i, i - (m2 + inner - 1), 0) / m2
+        prof.append(1.0 if d <= 0 else max(0.0, 1.0 - d) ** 2.4)
+    buf = bytearray(s2 * s2 * 4)
+    r, g, b = rgb
+    for y in range(s2):
+        fy = prof[y] * amax
+        if fy <= 0.5:
+            continue
+        al = [int(fy * p) for p in prof]
+        o = y * s2 * 4
+        buf[o + 3:o + s2 * 4:4] = bytes(al)
+        if r or g or b:
+            buf[o:o + s2 * 4:4] = bytes(b * a // 255 for a in al)
+            buf[o + 1:o + s2 * 4:4] = bytes(g * a // 255 for a in al)
+            buf[o + 2:o + s2 * 4:4] = bytes(r * a // 255 for a in al)
+    return bytes(buf), s2
+
+
+def _make_art_bgra(gdi32, user32, cover: bytes, real: bool, size: int, radius: int, note_rgb: RGB) -> bytes:
+    """ジャケットを size×size に縮め、角を丸めたプリマルチプライド BGRA(縁はなめらか)。無いときは音符を描く。"""
+    img = _resize_bgra(gdi32, cover, COVER_PX, COVER_PX, size, size)
+    if not real:
+        hdc, hbmp, old, bits = _make_dib(gdi32, size, size)
+        try:
+            ctypes.memmove(bits.value, bytes(img), size * size * 4)
+            _direct_text(gdi32, user32, hdc, "♪", 0, 0, size, size, int(size * 0.42),
+                         lerp_rgb((70, 70, 80), note_rgb, 0.35), weight=400, align="center")
+            img = bytearray((ctypes.c_ubyte * (size * size * 4)).from_address(bits.value))
+        finally:
+            _free_dib(gdi32, hdc, hbmp, old)
+    img[3::4] = b"\xff" * (size * size)
+    r = max(1, min(radius, size // 2))
+    for cy in range(r):
+        for cx in range(r):
+            d = math.hypot(r - cx - 0.5, r - cy - 0.5)
+            cov = r - d + 0.5
+            if cov >= 1.0:
+                continue
+            a = max(0, int(round(cov * 255)))
+            for px, py in ((cx, cy), (size - 1 - cx, cy), (cx, size - 1 - cy), (size - 1 - cx, size - 1 - cy)):
+                o = (py * size + px) * 4
+                img[o] = img[o] * a // 255
+                img[o + 1] = img[o + 1] * a // 255
+                img[o + 2] = img[o + 2] * a // 255
+                img[o + 3] = a
+    return bytes(img)
+
+
+# 見出し(「再生中」・曲名・アーティスト)の行: (y, 高さ, 文字の大きさ[, 最小の大きさ])
+_HEAD_BIG = {"chip": (0, 28, 17), "title": (38, 62, 50, 30), "artist": (104, 40, 28), "h": 144}
+_HEAD_MID = {"chip": (0, 26, 16), "title": (34, 58, 44, 28), "artist": (94, 36, 26), "h": 130}
+_HEAD_SMALL = {"chip": (2, 24, 15), "title": (30, 44, 32, 22), "artist": (76, 32, 22), "h": 110}
+
+
+def canvas_layout(style: str, has_lyrics: bool, show_progress: bool, visualizer: bool) -> dict:
+    """スタイルごとの配置(1280×720)。
+
+    standard: 左にジャケット、右に曲名と歌詞(Apple Music・テレビ向けの画面)
+    large   : 小さな見出しと、画面いっぱいの大きな歌詞(Apple Music の歌詞の画面。VR の遠いスクリーン向け)
+    karaoke : large と同じ配置で、背景をジャケットの色のカードにする(Spotify の歌詞)
+    side    : ジャケットを中央に置き、下に曲名と歌詞
+    歌詞が無いときの large / karaoke は、standard の配置にする(ジャケットと曲名を大きく見せる)。
+    """
+    style = style if style in LYRIC_STYLES else "standard"
+    if style in ("large", "karaoke") and not has_lyrics:
+        style = "standard"
+    L: dict = {"style": style, "prog": None, "lyr": None, "vis": None}
+    if style == "standard":
+        art = 400
+        ax, ay = 96, (136 if visualizer else 160)
+        cx = ax + art + 72
+        cw = W - cx - 88
+        head = _HEAD_BIG
+        prog_h = 66 if show_progress else 0
+        lyr_h = 196 if has_lyrics else 0
+        top = ay + art // 2 - (head["h"] + prog_h + lyr_h) // 2
+        L.update(art=(ax, ay, art), radius=22, align="left", head=(cx, top, cw, head["h"]), hs=head)
+        if show_progress:
+            L["prog"] = (cx, top + head["h"] + 26, cw)
+        if has_lyrics:
+            L.update(lyr=(cx, top + head["h"] + prog_h + 38, cw, 158), lyr_size=40, lyr_lines=2, next_size=28, next_lines=1)
+        if visualizer:
+            L["vis"] = ("row", ax, ay + art + 58, art, 30)
+    elif style in ("large", "karaoke"):
+        art = 112
+        ax, ay = 64, 52
+        hx = ax + art + 26
+        L.update(art=(ax, ay, art), radius=12, align="left",
+                 head=(hx, ay, W - hx - 64 - (300 if visualizer else 0), _HEAD_SMALL["h"]), hs=_HEAD_SMALL,
+                 lyr=(64, 196, W - 128, 420), lyr_size=72, lyr_lines=2, next_size=44, next_lines=2, lyr_center=True)
+        if show_progress:
+            L["prog"] = (64, 652, W - 128)
+        if visualizer:
+            L["vis"] = ("row", W - 64 - 264, ay + art // 2, 264, 28)
+    else:  # side: ジャケットを中央に
+        art = 280 if has_lyrics else 336
+        head = _HEAD_MID
+        total = art + 26 + head["h"] + (62 if show_progress else 0) + (150 if has_lyrics else 0)
+        ay = max(32, (H - total) // 2)
+        ax = (W - art) // 2
+        y = ay + art + 26
+        L.update(art=(ax, ay, art), radius=20, align="center", head=(96, y, W - 192, head["h"]), hs=head)
+        y += head["h"]
+        if show_progress:
+            L["prog"] = ((W - 560) // 2, y + 18, 560)
+            y += 62
+        if has_lyrics:
+            L.update(lyr=(96, y + 14, W - 192, 136), lyr_size=36, lyr_lines=2, next_size=24, next_lines=1)
+        if visualizer:
+            L["vis"] = ("flank", ax, ay + art // 2, art, 50)
+    return L
 
 
 class MusicCanvas:
     """音楽モード用の 24fps リアルタイム GDI 合成器＋ローカル TCP rawvideo 配信サーバー。
 
-    - ジャケット代表色テーマ(曲間で 1.0 秒かけて滑らかに色補間)
-    - 低音ビート連動(ジャケット拡大＋背景の柔らかい明滅＋テーマ色 28 本イコライザーバー)
-    - 曲切り替え演出(1.2 秒ジャケットクロスフェード・0.7 秒曲名スライドイン・1.5 秒「NEXT」バッジ)
+    - ジャケットの代表色テーマ(曲間で 1.0 秒かけて色を補間)・ぼかし背景はゆっくり動く
+    - 低音のビートで、ジャケットの後ろの光が明滅・波形が動く
+    - 曲の切り替え(背景とジャケットのクロスフェード・曲名のスライドイン・1.5 秒の「NEXT」)と、歌詞の行が上へ流れる動き
     """
 
     def __init__(
@@ -843,6 +1090,8 @@ class MusicCanvas:
         self.color_theme = bool(color_theme)
         self.beat_react = bool(beat_react)
         self.transition = bool(transition)
+        # karaoke は色のカード。ほかは、ぼかし背景(オフなら代表色の光)
+        self._bg_mode = "card" if self.lyric_style == "karaoke" else ("blur" if self.blur_bg else "mesh")
 
         self.port = 0
         self.frames = 0
@@ -851,6 +1100,7 @@ class MusicCanvas:
         self._srv: Optional[socket.socket] = None
         self._conn: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
+        self._ids = iter(range(1, 1 << 62))
 
         # 状態(スレッドセーフに更新)
         self._title = "音楽を再生してください"
@@ -858,28 +1108,36 @@ class MusicCanvas:
         self._lyric1 = ""
         self._lyric2 = ""
         self._pos: Optional[float] = None
+        self._pos_at = 0.0
         self._end = 0.0
         self._app_label = ""
         self._track_key = ""
         self._trans_at = -10.0
 
-        placeholder = make_placeholder_bgra(COVER_PX)
-        self._cur_cover: bytes = placeholder
+        self._cur_cover: bytes = make_placeholder_bgra(COVER_PX)
+        self._cur_real = False
+        self._cur_cover_id = next(self._ids)
         self._prev_cover: Optional[bytes] = None
+        self._prev_real = False
+        self._prev_cover_id = 0
         self._cover_ver = 1
         self._cur_palette: Palette = DEFAULT_PALETTE if self.color_theme else NEUTRAL_PALETTE
         self._prev_palette: Palette = self._cur_palette
         self._palette_at = -10.0
-        self._cur_bg: bytes = make_bg_bgra(None, 0, self._cur_palette, use_blur=self.blur_bg, use_theme=self.color_theme)
+        self._cur_bg: bytes = make_canvas_bg(ffmpeg, None, self._cur_palette, self._bg_mode)
+        self._cur_bg_id = next(self._ids)
+        self._cur_bg_mean = _mean_rgb(self._cur_bg)
         self._prev_bg: Optional[bytes] = None
+        self._prev_bg_id = 0
 
-        # GDI キャッシュ(描画スレッド専用)
-        self._head_key: Optional[tuple] = None
-        self._body_key: Optional[tuple] = None
-        self._head_bgra: Optional[bytes] = None
-        self._body_bgra: Optional[bytes] = None
-        self._glow_accent: Optional[RGB] = None
-        self._glow_bgra: Optional[bytes] = None
+        # 描画スレッド専用のキャッシュ(_GDI_LOCK の中だけで触る)
+        self._dibs: dict[str, tuple] = {}
+        self._art_cache: dict[tuple, bytes] = {}
+        self._soft_cache: dict[tuple, tuple[bytes, int]] = {}
+        self._head: Optional[tuple] = None        # (key, bgra, (x, y, w, h), eq の位置 or None, id)
+        self._lyr: Optional[tuple] = None         # (key, bgra, (x, y, w, h), id)
+        self._lyr_prev: Optional[tuple] = None
+        self._lyr_at = -10.0
 
     @property
     def current_palette(self) -> Palette:
@@ -903,8 +1161,8 @@ class MusicCanvas:
             if track_key and self._track_key and track_key != self._track_key and self.transition:
                 # すでに直前に update_cover() で旧ジャケット/旧パレットを退避済みなら上書きしない
                 if (ts - self._palette_at) > 1.3 or self._prev_cover is None:
-                    self._prev_cover = self._cur_cover
-                    self._prev_bg = self._cur_bg
+                    self._prev_cover, self._prev_real, self._prev_cover_id = self._cur_cover, self._cur_real, self._cur_cover_id
+                    self._prev_bg, self._prev_bg_id = self._cur_bg, self._cur_bg_id
                     self._prev_palette = self._cur_palette
                 self._trans_at = ts
                 self._palette_at = ts
@@ -914,13 +1172,15 @@ class MusicCanvas:
             self._artist = artist
             self._lyric1 = lyric1
             self._lyric2 = lyric2
+            if pos != self._pos:
+                self._pos_at = ts
             self._pos = pos
             self._end = float(end or 0.0)
             self._app_label = app_label
 
     def update_cover(self, cover_path: Optional[Path], bgra_override: Optional[bytes] = None,
                      now: Optional[float] = None) -> Palette:
-        """ジャケット画像を読み込み、代表色抽出とぼかし背景更新を行う。"""
+        """ジャケット画像を読み込み、代表色の抽出と背景の作り直しを行う。"""
         ts = time.monotonic() if now is None else float(now)
         if bgra_override is not None and len(bgra_override) == COVER_PX * COVER_PX * 4:
             cov = bgra_override
@@ -936,18 +1196,18 @@ class MusicCanvas:
         pal = extract_cover_palette(cov, COVER_PX, COVER_PX) if (self.color_theme and has_real) else (
             DEFAULT_PALETTE if self.color_theme else NEUTRAL_PALETTE
         )
-        new_bg = make_bg_bgra(cov if has_real else None, COVER_PX if has_real else 0,
-                              pal, use_blur=self.blur_bg, use_theme=self.color_theme)
+        new_bg = make_canvas_bg(self.ffmpeg, cov if has_real else None, pal, self._bg_mode)
+        bg_mean = _mean_rgb(new_bg)
         with self._lock:
             # 進行中の曲切替でなければ旧ジャケット/旧背景を退避し、旧パレットは常に保持して色補間する
             if self._prev_cover is None or (ts - self._trans_at) > 1.3:
-                self._prev_cover = self._cur_cover
-                self._prev_bg = self._cur_bg
+                self._prev_cover, self._prev_real, self._prev_cover_id = self._cur_cover, self._cur_real, self._cur_cover_id
+                self._prev_bg, self._prev_bg_id = self._cur_bg, self._cur_bg_id
             if (ts - self._palette_at) > 1.3:
                 self._prev_palette = self._cur_palette
-            self._cur_cover = cov
+            self._cur_cover, self._cur_real, self._cur_cover_id = cov, has_real, next(self._ids)
             self._cur_palette = pal
-            self._cur_bg = new_bg
+            self._cur_bg, self._cur_bg_id, self._cur_bg_mean = new_bg, next(self._ids), bg_mean
             self._cover_ver += 1
             self._palette_at = ts
             if self.transition and self._track_key and (ts - self._trans_at) > 1.3:
@@ -963,123 +1223,243 @@ class MusicCanvas:
             return lerp_palette(prev_p, cur_p, _ease_out_cubic(dt / 1.0))
         return cur_p
 
+    # ---- 描画スレッド専用のキャッシュ ----
+    def _dib(self, gdi32, name: str, key, data: bytes, w: int, h: int) -> int:
+        ent = self._dibs.get(name)
+        if ent is not None and ent[0] == key:
+            return ent[1]
+        if ent is not None:
+            _free_dib(gdi32, ent[1], ent[2], ent[3])
+        hdc, hbmp, old, bits = _make_dib(gdi32, w, h)
+        ctypes.memmove(bits.value, data, w * h * 4)
+        self._dibs[name] = (key, hdc, hbmp, old)
+        return hdc
+
+    def _free_dibs(self) -> None:
+        with _GDI_LOCK:
+            gdi32, _ = _init_win32()
+            for ent in self._dibs.values():
+                _free_dib(gdi32, ent[1], ent[2], ent[3])
+            self._dibs.clear()
+
+    def _art(self, gdi32, user32, cover_id: int, cover: bytes, real: bool, size: int, radius: int, note_rgb: RGB) -> bytes:
+        key = (cover_id, size, radius)
+        art = self._art_cache.get(key)
+        if art is None:
+            art = _make_art_bgra(gdi32, user32, cover, real, size, radius, note_rgb)
+            while len(self._art_cache) >= 4:
+                self._art_cache.pop(next(iter(self._art_cache)))
+            self._art_cache[key] = art
+        return art
+
+    def _soft(self, size: int, margin: int, rgb: RGB, amax: int) -> tuple[bytes, int]:
+        key = (size, margin, rgb, amax)
+        got = self._soft_cache.get(key)
+        if got is None:
+            got = _soft_rect_bgra(size, margin, rgb, amax)
+            while len(self._soft_cache) >= 4:
+                self._soft_cache.pop(next(iter(self._soft_cache)))
+            self._soft_cache[key] = got
+        return got
+
+    def _build_head(self, gdi32, user32, L: dict, title: str, artist: str, app_label: str,
+                    chip_rgb: RGB, acc: RGB, next_badge: bool) -> tuple[bytes, Optional[tuple[int, int]]]:
+        hx, hy, hw, hh = L["head"]
+        hs = L["hs"]
+        align = L["align"]
+        cy, ch, cs = hs["chip"]
+        ty, th, tsz, tmin = hs["title"]
+        ay, ah, asz = hs["artist"]
+        eq_at: list[Optional[tuple[int, int]]] = [None]
+
+        def draw(hc: int, ha: int) -> None:
+            if app_label or next_badge:
+                label = (f"NEXT · {app_label}" if app_label else "NEXT TRACK") if next_badge else f"NOW PLAYING · {app_label}"
+                label = label.upper()
+                tw = min(hw - _EQ_W - 40, _text_width(gdi32, user32, ha, label, cs, 600, 2))
+                if next_badge:
+                    # 曲が変わった直後は、代表色の札にする
+                    pad = 14
+                    bx = (hw - tw - pad * 2) // 2 if align == "center" else 0
+                    _draw_round_rect(gdi32, hc, ha, bx, cy - 2, bx + tw + pad * 2, cy + ch + 2, ch + 4, _pm(acc, 235), 235)
+                    ink = (16, 16, 22) if _luma(acc) > 150 else (255, 255, 255)
+                    _pm_text(gdi32, user32, hc, ha, label, bx + pad, cy, hw - bx - pad, ch, cs, ink, 255, 700,
+                             "left", tracking=2, valign="center")
+                else:
+                    total = _EQ_W + 10 + tw
+                    bx = (hw - total) // 2 if align == "center" else 0
+                    eq_at[0] = (bx, cy + ch // 2)
+                    _pm_text(gdi32, user32, hc, ha, label, bx + _EQ_W + 10, cy, hw - bx - _EQ_W - 10, ch, cs, chip_rgb, 225, 600,
+                             "left", tracking=2, valign="center")
+            _pm_text(gdi32, user32, hc, ha, title, 0, ty, hw, th, tsz, (255, 255, 255), 255, 700, align,
+                     min_size=tmin, shadow=70, valign="center")
+            _pm_text(gdi32, user32, hc, ha, artist, 0, ay, hw, ah, asz, (255, 255, 255), 180, 400, align,
+                     min_size=max(16, asz - 6), shadow=50, valign="center")
+
+        return _render_layer(gdi32, hw, hh, draw), eq_at[0]
+
+    def _build_lyrics(self, gdi32, user32, L: dict, lyric1: str, lyric2: str) -> tuple[bytes, int]:
+        """歌詞の層と、中身の高さを返す。"""
+        lx, ly, lw, lh = L["lyr"]
+        card = L["style"] == "karaoke"
+        bottom = [0]
+
+        def draw(hc: int, ha: int) -> None:
+            s1 = L["lyr_size"]
+            r = _pm_text(gdi32, user32, hc, ha, lyric1, 0, 0, lw, lh, s1, (255, 255, 255), 255, 700, L["align"],
+                         lines=L["lyr_lines"], min_size=int(s1 * 0.72), shadow=40 if card else 70)
+            bottom[0] = r[3]
+            y2 = (r[3] + max(8, s1 // 4)) if lyric1.strip() else 0
+            if lyric2.strip() and y2 < lh:
+                s2 = L["next_size"]
+                # 次の行: カードの上は暗い色(Spotify)、ぼかし背景の上は薄い白(Apple Music)
+                rgb, alpha = ((0, 0, 0), 125) if card else ((255, 255, 255), 105)
+                r2 = _pm_text(gdi32, user32, hc, ha, lyric2, 0, y2, lw, lh - y2, s2, rgb, alpha, 600, L["align"],
+                              lines=L["next_lines"], min_size=int(s2 * 0.75))
+                bottom[0] = max(bottom[0], r2[3])
+
+        data = _render_layer(gdi32, lw, lh, draw)
+        return data, bottom[0]
+
+    def _blend(self, msimg32, dst: int, src: int, x: int, y: int, w: int, h: int, alpha: int,
+               sw: int = 0, sh: int = 0, src_alpha: bool = True) -> None:
+        if alpha <= 0:
+            return
+        msimg32.AlphaBlend(dst, x, y, w, h, src, 0, 0, sw or w, sh or h, _blend_fn(alpha, src_alpha))
+
     def render_frame_bgra(self, now: Optional[float] = None) -> bytes:
         """現在時刻の 1280×720 BGRA 合成フレームを 1 枚生成して返す(テスト・配信共用)。"""
         ts = time.monotonic() if now is None else float(now)
         with self._lock:
             title, artist = self._title, self._artist
             lyric1, lyric2 = self._lyric1, self._lyric2
-            pos, end, app_label = self._pos, self._end, self._app_label
-            cur_cov, prev_cov = self._cur_cover, self._prev_cover
-            cur_bg, prev_bg = self._cur_bg, self._prev_bg
+            pos, pos_at, end, app_label = self._pos, self._pos_at, self._end, self._app_label
+            cur_cov, cur_real, cur_cid = self._cur_cover, self._cur_real, self._cur_cover_id
+            prev_cov, prev_real, prev_cid = self._prev_cover, self._prev_real, self._prev_cover_id
+            cur_bg, cur_bid, bg_mean = self._cur_bg, self._cur_bg_id, self._cur_bg_mean
+            prev_bg, prev_bid = self._prev_bg, self._prev_bg_id
             cur_pal, prev_pal = self._cur_palette, self._prev_palette
             trans_at, pal_at = self._trans_at, self._palette_at
 
-        beat, bass, bars = (0.0, 0.0, [0.0] * 16)
+        beat, bars = 0.0, [0.0] * 16
         if self._beat_fn is not None:
             try:
-                beat, bass, bars = self._beat_fn()
+                beat, _bass, bars = self._beat_fn()
             except Exception:  # noqa: BLE001
                 pass
+        bars = list(bars) or [0.0]
         if not self.beat_react:
             beat = 0.0
 
         eff_pal = self._effective_palette(ts, prev_pal, cur_pal, pal_at)
-        acc1, acc2 = eff_pal[1], eff_pal[2]
-        # テキストキャッシュの揺れを防ぐため、テキスト用アクセント色は量子化(8 刻み)して再描画頻度を抑える
-        acc_q: Optional[RGB] = ((acc1[0] & ~7), (acc1[1] & ~7), (acc1[2] & ~7)) if self.color_theme else None
+        acc1 = eff_pal[1]
+        acc_q: RGB = ((acc1[0] & ~7), (acc1[1] & ~7), (acc1[2] & ~7)) if self.color_theme else (235, 235, 242)
+        light = lerp_rgb((255, 255, 255), acc1, 0.28) if self.color_theme else (240, 240, 245)
+        chip_rgb = lerp_rgb((255, 255, 255), acc_q, 0.35) if self.color_theme else (225, 225, 232)
 
         trans_dt = ts - trans_at
         in_trans = self.transition and (0.0 <= trans_dt < 1.6)
         next_badge = bool(self.transition and (0.0 <= trans_dt < 1.5))
-        has_extras = bool(self.show_progress or self.visualizer)
-        pos_bucket = int(pos) if (self.show_progress and pos is not None and end > 1.0) else -1
-        end_bucket = int(end) if (self.show_progress and end > 1.0) else 0
-
-        head_key = (title, artist, app_label, self.lyric_style, has_extras, acc_q, next_badge)
-        body_key = (lyric1, lyric2, pos_bucket, end_bucket, self.show_progress, self.show_lyrics, self.lyric_style, has_extras, acc_q)
+        has_lyr = self.show_lyrics and bool((lyric1 or "").strip() or (lyric2 or "").strip())
+        lkey = (self.lyric_style, has_lyr, self.show_progress, self.visualizer)
+        L = canvas_layout(*lkey)
 
         with _GDI_LOCK:
             gdi32, user32 = _init_win32()
             msimg32 = _MSIMG32
-            if head_key != self._head_key or self._head_bgra is None:
-                self._head_bgra = _render_premul_text_bgra(
-                    gdi32, user32, title, artist, "", "", None, 0.0,
-                    False, False, self.lyric_style, has_extras, app_label, "header", acc_q, next_badge,
-                )
-                self._head_key = head_key
-            if body_key != self._body_key or self._body_bgra is None:
-                self._body_bgra = _render_premul_text_bgra(
-                    gdi32, user32, "", "", lyric1, lyric2,
-                    pos=(pos if pos_bucket >= 0 else None), end=end,
-                    show_progress=self.show_progress, show_lyrics=self.show_lyrics,
-                    style=self.lyric_style, has_extras=has_extras, app_label="", part="body",
-                    accent_rgb=acc_q, next_badge=False,
-                )
-                self._body_key = body_key
-            if self.beat_react and (self._glow_accent != acc_q or self._glow_bgra is None):
-                self._glow_bgra = _make_pulse_glow_bgra(acc_q or (160, 195, 255))
-                self._glow_accent = acc_q
-
             hdc, hbmp, old, bits = _make_dib(gdi32, W, H)
             gdi32.SetStretchBltMode(hdc, _HALFTONE)
             gdi32.SetBrushOrgEx(hdc, 0, 0, None)
             try:
-                # 1) 背景(曲切替中は旧背景→新背景をクロスフェード)
-                bg_alpha = 255
+                # 1) 背景(ゆっくり動く。曲の切り替えでは、旧→新をクロスフェード)
+                if self._bg_mode == "card":
+                    ox, oy = PAN_X, PAN_Y
+                else:
+                    ox = PAN_X + int(round(PAN_X * 0.9 * math.sin(ts * math.tau / 47.0)))
+                    oy = PAN_Y + int(round(PAN_Y * 0.9 * math.sin(ts * math.tau / 61.0 + 1.3)))
+                bg_dc = self._dib(gdi32, "bg", cur_bid, cur_bg, BGF_W, BGF_H)
                 if in_trans and prev_bg is not None and trans_dt < 1.2:
-                    bg_alpha = _clamp8(255.0 * _ease_out_cubic(trans_dt / 1.2))
-                    self._blit_raw(gdi32, msimg32, hdc, prev_bg, BG_W, BG_H, 0, 0, W, H, 255, False)
-                    if bg_alpha > 0:
-                        self._blit_raw(gdi32, msimg32, hdc, cur_bg, BG_W, BG_H, 0, 0, W, H, bg_alpha, False)
+                    pdc = self._dib(gdi32, "bg_prev", prev_bid, prev_bg, BGF_W, BGF_H)
+                    gdi32.BitBlt(hdc, 0, 0, W, H, pdc, ox, oy, _SRCCOPY)
+                    a = _clamp8(255.0 * _ease_out_cubic(trans_dt / 1.2))
+                    msimg32.AlphaBlend(hdc, 0, 0, W, H, bg_dc, ox, oy, W, H, _blend_fn(a, False))
                 else:
-                    self._blit_raw(gdi32, msimg32, hdc, cur_bg, BG_W, BG_H, 0, 0, W, H, 255, False)
+                    gdi32.BitBlt(hdc, 0, 0, W, H, bg_dc, ox, oy, _SRCCOPY)
 
-                # 2) ビート連動の柔らかい背景明滅グロー
-                if self.beat_react and beat > 0.015 and self._glow_bgra is not None:
-                    glow_a = _clamp8(min(54.0, beat * 46.0 + bass * 10.0))
-                    if glow_a > 1:
-                        self._blit_raw(gdi32, msimg32, hdc, self._glow_bgra, BG_W, BG_H, 0, 0, W, H, glow_a, True)
-
-                # 3) ジャケット(ビート拡大 + テーマ色フレーム + 曲切替クロスフェード)
-                cov_size, cov_x, cov_y = cover_layout(self.lyric_style, has_extras)
-                scale = 1.0 + (0.065 * beat if self.beat_react else 0.0)
-                dw = max(32, int(round(cov_size * scale)))
-                dh = dw
-                dx = cov_x - (dw - cov_size) // 2
-                dy = cov_y - (dh - cov_size) // 2
-
-                # 枠のほんのりテーマ色ハロー
-                pad = 4 + (int(round(beat * 4)) if self.beat_react else 0)
-                frame_col = lerp_rgb((28, 28, 34), acc1, 0.35 + (0.35 * beat if self.beat_react else 0.0)) if self.color_theme else (42, 42, 48)
-                _draw_solid_round_rect(gdi32, hdc, dx - pad, dy - pad, dx + dw + pad, dy + dh + pad, 14, frame_col)
-
-                if in_trans and prev_cov is not None and trans_dt < 1.2:
-                    cov_alpha = _clamp8(255.0 * _ease_out_cubic(trans_dt / 1.2))
-                    self._blit_raw(gdi32, msimg32, hdc, prev_cov, COVER_PX, COVER_PX, dx, dy, dw, dh, 255, False)
-                    if cov_alpha > 0:
-                        self._blit_raw(gdi32, msimg32, hdc, cur_cov, COVER_PX, COVER_PX, dx, dy, dw, dh, cov_alpha, False)
+                # 2) ジャケット(柔らかい影 + ビートで光る + 角丸)
+                ax, ay, asz = L["art"]
+                margin = max(18, asz // 6)
+                sh, s2 = self._soft(asz, margin, (0, 0, 0), 150)
+                sdc = self._dib(gdi32, "shadow", (asz, margin), sh, s2, s2)
+                self._blend(msimg32, hdc, sdc, ax - margin, ay - margin + max(4, asz // 26), s2 * 2, s2 * 2, 255, s2, s2)
+                if self.beat_react and beat > 0.02:
+                    glow_rgb = ((cur_pal[1][0] & ~15), (cur_pal[1][1] & ~15), (cur_pal[1][2] & ~15)) if self.color_theme else (200, 210, 255)
+                    gl, g2 = self._soft(asz, margin, glow_rgb, 170)
+                    gdc = self._dib(gdi32, "glow", (asz, margin, glow_rgb), gl, g2, g2)
+                    self._blend(msimg32, hdc, gdc, ax - margin, ay - margin, g2 * 2, g2 * 2, _clamp8(min(1.0, beat) * 190), g2, g2)
+                rad = L["radius"]
+                art = self._art(gdi32, user32, cur_cid, cur_cov, cur_real, asz, rad, light)
+                adc = self._dib(gdi32, "art", (cur_cid, asz, rad), art, asz, asz)
+                if in_trans and prev_cov is not None and trans_dt < 0.9:
+                    part = self._art(gdi32, user32, prev_cid, prev_cov, prev_real, asz, rad, light)
+                    pdc = self._dib(gdi32, "art_prev", (prev_cid, asz, rad), part, asz, asz)
+                    self._blend(msimg32, hdc, pdc, ax, ay, asz, asz, 255)
+                    self._blend(msimg32, hdc, adc, ax, ay, asz, asz, _clamp8(255.0 * _ease_out_cubic(trans_dt / 0.9)))
                 else:
-                    self._blit_raw(gdi32, msimg32, hdc, cur_cov, COVER_PX, COVER_PX, dx, dy, dw, dh, 255, False)
+                    self._blend(msimg32, hdc, adc, ax, ay, asz, asz, 255)
 
-                # 4) テーマ色イコライザー・ビジュアライザー(28 本対称バー)
-                if self.visualizer:
-                    self._draw_visualizer_bars(gdi32, hdc, bars, acc1, acc2, beat)
+                # 3) 波形(半透明に見える色で、上下に伸びる細い棒)
+                if L["vis"] is not None:
+                    self._draw_visualizer(gdi32, hdc, L["vis"], bars, beat, light, bg_mean)
 
-                # 5) 歌詞・再生バー(固定位置)
-                if self._body_bgra is not None:
-                    self._blit_raw(gdi32, msimg32, hdc, self._body_bgra, W, H, 0, 0, W, H, 255, True)
+                # 4) 再生バー(毎フレーム、なめらかに進む)と、その下の時間
+                if L["prog"] is not None and pos is not None and end > 1.0:
+                    shown = min(end, pos + min(1.1, max(0.0, ts - pos_at)))
+                    self._draw_progress(gdi32, user32, hdc, L["prog"], pos, shown, end, light, bg_mean)
 
-                # 6) 曲名・アーティスト・NEXT バッジ(切替直後 0.72 秒は下からスライドイン + フェードイン)
-                if self._head_bgra is not None:
-                    slide_y = 0
-                    head_alpha = 255
-                    if in_trans and trans_dt < 0.72:
-                        e = _ease_out_cubic(trans_dt / 0.72)
-                        slide_y = int(round(26.0 * (1.0 - e)))
-                        head_alpha = _clamp8(255.0 * min(1.0, trans_dt / 0.42))
-                    if head_alpha > 1:
-                        self._blit_raw(gdi32, msimg32, hdc, self._head_bgra, W, H, 0, slide_y, W, H, head_alpha, True)
+                # 5) 歌詞(行が変わると、上へ流れる)
+                if L["lyr"] is not None:
+                    key = (lyric1, lyric2, lkey)
+                    if self._lyr is None or self._lyr[0] != key:
+                        if self._lyr is not None and self.transition:
+                            self._lyr_prev, self._lyr_at = self._lyr, ts
+                        data, used = self._build_lyrics(gdi32, user32, L, lyric1, lyric2)
+                        x, y, w, h = L["lyr"]
+                        if L.get("lyr_center"):
+                            y += max(0, (h - used) // 2)          # 今の行を、画面の中ほどに(Apple Music の歌詞)
+                        self._lyr = (key, data, (x, y, w, h), next(self._ids))
+                elif self._lyr is not None:
+                    if self.transition:
+                        self._lyr_prev, self._lyr_at = self._lyr, ts
+                    self._lyr = None
+                # 古い行は 0.16 秒で上へ消え、少し遅れて新しい行が下から入る(重なって読みにくくならないように)
+                dt = ts - self._lyr_at
+                moving = self.transition and 0.0 <= dt < 0.40
+                if moving and self._lyr_prev is not None and dt < 0.16:
+                    e_out = _ease_out_cubic(dt / 0.16)
+                    _k, data, (x, y, w, h), lid = self._lyr_prev
+                    ldc = self._dib(gdi32, "lyr_prev", lid, data, w, h)
+                    self._blend(msimg32, hdc, ldc, x, y - int(round(14 * e_out)), w, h, _clamp8(255.0 * (1.0 - e_out)))
+                if self._lyr is not None:
+                    e_in = _ease_out_cubic(max(0.0, dt - 0.10) / 0.30) if moving else 1.0
+                    _k, data, (x, y, w, h), lid = self._lyr
+                    ldc = self._dib(gdi32, "lyr", lid, data, w, h)
+                    self._blend(msimg32, hdc, ldc, x, y + int(round(18 * (1.0 - e_in))), w, h, _clamp8(255.0 * e_in))
+
+                # 6) 見出し(切り替え直後は、下からスライドイン)
+                hkey = (title, artist, app_label, next_badge, acc_q, lkey)
+                if self._head is None or self._head[0] != hkey:
+                    data, eq_at = self._build_head(gdi32, user32, L, title, artist, app_label, chip_rgb, acc_q, next_badge)
+                    self._head = (hkey, data, L["head"], eq_at, next(self._ids))
+                _k, data, (x, y, w, h), eq_at, hid = self._head
+                slide, ha = 0, 255
+                if in_trans and trans_dt < 0.6:
+                    slide = int(round(24.0 * (1.0 - _ease_out_cubic(trans_dt / 0.6))))
+                    ha = _clamp8(255.0 * min(1.0, trans_dt / 0.4))
+                hdc_head = self._dib(gdi32, "head", hid, data, w, h)
+                self._blend(msimg32, hdc, hdc_head, x, y + slide, w, h, ha)
+                if eq_at is not None and not next_badge:
+                    self._draw_eq_icon(gdi32, hdc, x + eq_at[0], y + slide + eq_at[1], bars, light, bg_mean)
 
                 n = W * H * 4
                 return bytes((ctypes.c_ubyte * n).from_address(bits.value))
@@ -1087,43 +1467,62 @@ class MusicCanvas:
                 _free_dib(gdi32, hdc, hbmp, old)
 
     @staticmethod
-    def _blit_raw(gdi32, msimg32, dst_hdc: int, src_bgra: bytes, sw: int, sh: int,
-                  dx: int, dy: int, dw: int, dh: int, alpha: int, src_alpha: bool) -> None:
-        shdc, sbmp, sold, sbits = _make_dib(gdi32, sw, sh)
-        try:
-            ctypes.memmove(sbits.value, src_bgra, sw * sh * 4)
-            if alpha >= 255 and not src_alpha:
-                if sw == dw and sh == dh:
-                    gdi32.BitBlt(dst_hdc, dx, dy, dw, dh, shdc, 0, 0, _SRCCOPY)
-                else:
-                    gdi32.StretchBlt(dst_hdc, dx, dy, dw, dh, shdc, 0, 0, sw, sh, _SRCCOPY)
-            else:
-                msimg32.AlphaBlend(dst_hdc, dx, dy, dw, dh, shdc, 0, 0, sw, sh, _blend_fn(alpha, src_alpha))
-        finally:
-            _free_dib(gdi32, shdc, sbmp, sold)
+    def _draw_eq_icon(gdi32, hdc: int, x: int, cy: int, bars: list[float], light: RGB, bg_mean: RGB) -> None:
+        """「再生中」の左の、3 本の小さなイコライザー(Spotify・Apple Music の再生中の印)。"""
+        n = len(bars)
+        col = lerp_rgb(bg_mean, light, 0.92)
+        for k, (idx, rest) in enumerate(((1, 7), (n // 2, 12), (n - 3, 9))):
+            v = bars[max(0, min(n - 1, idx))]
+            hh = max(rest if v < 0.04 else 4, 4 + int(round(min(1.0, v * 1.4) * 12)))   # 無音でも「…」に見えない高さ
+            bx = x + k * 7
+            _draw_solid_round_rect(gdi32, hdc, bx, cy + 8 - hh, bx + 4, cy + 8, 3, col)
 
-    def _draw_visualizer_bars(self, gdi32, hdc: int, bars: list[float], acc1: RGB, acc2: RGB, beat: float) -> None:
-        # 28 本の中央対称バー(低音が中央寄り・高音が外側へ広がるクラブ/チル風配置)
-        half = 14
-        total = half * 2
-        bar_w = 18
-        gap = 8
-        span = total * bar_w + (total - 1) * gap
-        x0 = (W - span) // 2
-        base_y = H - 16
-        max_h = 54
-        n_in = max(1, len(bars))
-        for i in range(total):
-            dist = abs(i - (half - 0.5)) / half  # 0=中央(低音), 1=端(高音)
-            bi = min(n_in - 1, int(dist * n_in))
-            lv = bars[bi] if bi < len(bars) else 0.0
-            bh = max(5, int(round(5 + lv * (max_h - 5) + (beat * 8.0 * (1.0 - dist) if self.beat_react else 0.0))))
-            bh = min(max_h + 10, bh)
-            col = lerp_rgb(acc1, acc2, dist) if self.color_theme else (235, 235, 242)
-            # 音が出ていない静かなバーは落ち着いた明るさにする
-            col = lerp_rgb((55, 58, 68), col, 0.35 + 0.65 * min(1.0, lv * 1.3 + 0.15))
-            bx = x0 + i * (bar_w + gap)
-            _draw_solid_round_rect(gdi32, hdc, bx, base_y - bh, bx + bar_w, base_y, 6, col)
+    def _draw_visualizer(self, gdi32, hdc: int, vis: tuple, bars: list[float], beat: float,
+                         light: RGB, bg_mean: RGB) -> None:
+        mode, x, cy, w, half = vis
+        n_in = len(bars)
+        bw = 6
+
+        def one(bx: int, u: float) -> None:
+            lv = bars[min(n_in - 1, int(u * n_in))]
+            hh = 3 + int(round(lv * (half - 3) + (beat * 6.0 * (1.0 - u) if self.beat_react else 0.0)))
+            hh = min(half, hh)
+            # 背景になじむ半透明風の色。音が大きい棒ほど明るい
+            col = lerp_rgb(bg_mean, light, 0.26 + 0.50 * min(1.0, lv * 1.2 + 0.08))
+            _draw_solid_round_rect(gdi32, hdc, bx, cy - hh, bx + bw, cy + hh, bw, col)
+
+        if mode == "row":
+            gap = 5
+            n = max(2, (w + gap) // (bw + gap))
+            x0 = x + (w - (n * (bw + gap) - gap)) // 2
+            mid = (n - 1) / 2.0
+            for i in range(n):
+                one(x0 + i * (bw + gap), abs(i - mid) / mid)      # 中央が低音、外側が高音
+        else:  # flank: ジャケットの左右に、低音がジャケットの近く
+            art = w
+            gap = 6
+            span = min(330, x - 72)
+            n = max(2, (span + gap) // (bw + gap))
+            for i in range(n):
+                u = i / (n - 1)
+                one(x - 40 - bw - i * (bw + gap), u)
+                one(x + art + 40 + i * (bw + gap), u)
+
+    @staticmethod
+    def _draw_progress(gdi32, user32, hdc: int, prog: tuple, pos: float, shown: float, end: float,
+                       light: RGB, bg_mean: RGB) -> None:
+        """Apple Music と同じ、細いバーの下に「経過時間」と「-残り時間」。"""
+        px, py, pw = prog
+        track = lerp_rgb(bg_mean, (255, 255, 255), 0.24)
+        fill = lerp_rgb(bg_mean, light, 0.94)
+        _draw_solid_round_rect(gdi32, hdc, px, py, px + pw, py + 6, 6, track)
+        fw = int(round(pw * max(0.0, min(1.0, shown / end))))
+        if fw >= 6:
+            _draw_solid_round_rect(gdi32, hdc, px, py, px + fw, py + 6, 6, fill)
+        tcol = lerp_rgb(bg_mean, (255, 255, 255), 0.66)
+        p = max(0.0, min(pos, end))
+        _direct_text(gdi32, user32, hdc, _mmss(p), px, py + 14, 140, 26, 18, tcol, 600, "left")
+        _direct_text(gdi32, user32, hdc, "-" + _mmss(end - int(p)), px + pw - 140, py + 14, 140, 26, 18, tcol, 600, "right")
 
     def start(self) -> int:
         """ローカル TCP サーバーと 24fps レンダリングスレッドを開始し、待ち受けポートを返す。"""
@@ -1197,3 +1596,5 @@ class MusicCanvas:
         th, self._thread = self._thread, None
         if th is not None:
             th.join(2.5)
+        if th is None or not th.is_alive():
+            self._free_dibs()      # 描画スレッドが止まってから、GDI の画像を返す

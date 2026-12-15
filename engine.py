@@ -297,7 +297,7 @@ class Settings:
     music_color_theme: bool = True  # 音楽モード: ジャケット代表色をテーマカラーに反映する
     music_beat_react: bool = True   # 音楽モード: 低音ビートに合わせてジャケット拡大・背景明滅する
     music_transition: bool = True   # 音楽モード: 曲切替時にクロスフェード・スライドイン・NEXT 表示を行う
-    lyric_style: str = "standard"  # 歌詞のデザイン: standard(標準) | large(大文字) | karaoke(カラオケ風ハイライト) | side(横並びワイド)
+    lyric_style: str = "standard"  # 音楽の画面のデザイン: standard(左にジャケット) | large(歌詞を大きく) | karaoke(色のカードに歌詞) | side(ジャケットを中央に)
     show_cursor: bool = True     # 画面・ウィンドウ配信にマウスカーソルを映す(False で隠す)
     # S4: 既定はオフ。判定に使うのは ffmpeg の進み(PC の負荷)だけで、回線の混雑には反応しない。下げるときに配信を数秒止めて立て直す
     adaptive_bitrate: bool = False  # PC の負荷で映像の出力が遅れ続けたとき、自動でビットレートを下げる
