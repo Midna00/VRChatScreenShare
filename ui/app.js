@@ -260,8 +260,8 @@ function mainLink() {
 
 
 /* ---------------- 画面の移動(ナビゲーション)---------------- */
-const PAGES = ['home', 'settings', 'quality', 'video', 'window', 'privacy', 'record', 'hotkeys', 'audio', 'share', 'profiles', 'music', 'parts', 'diag', 'help', 'links'];
-const SETTING_PAGES = ['quality', 'video', 'window', 'privacy', 'record', 'hotkeys', 'audio', 'share', 'profiles', 'music', 'parts', 'diag', 'help'];
+const PAGES = ['home', 'settings', 'quality', 'video', 'window', 'privacy', 'record', 'hotkeys', 'audio', 'share', 'profiles', 'music', 'parts', 'diag', 'help', 'links', 'youtube'];
+const SETTING_PAGES = ['quality', 'video', 'window', 'privacy', 'record', 'hotkeys', 'audio', 'share', 'profiles', 'music', 'parts', 'diag', 'help', 'youtube'];
 const isWide = () => window.matchMedia('(min-width: 860px)').matches;
 let route = 'home';
 let routeStack = [];
@@ -317,6 +317,7 @@ function applyRoute() {
   updateNavbarShadow();
   if (changed) {
     if (route === 'parts') refreshComponents();
+    if (route === 'youtube') refreshYt();
     if (route === 'diag') { lastLogSig = ''; if (state) renderLog(); }
     if (state && settings) render();
     $('#main').focus({ preventScroll: true });
@@ -396,6 +397,7 @@ function render() {
   if (live) renderLive();
   renderAdvanced(phase);
   renderAudioPage(phase);
+  renderYouTube();
   renderSummaries();
   renderActionBar(phase);
   renderLog();
@@ -1493,6 +1495,8 @@ function renderSummaries() {
   const nHk = Object.keys(settings.hotkeys || {}).length;
   $('#val-hotkeys').textContent = nHk ? `${nHk} 件` : 'なし';
   $('#val-profiles').textContent = profileItems.length ? `${profileItems.length} 件` : 'なし';
+  const ytAuto = settings.yt_clipboard || settings.yt_vrclog;
+  $('#val-youtube').textContent = (ytState && ytState.busy) ? '取得中…' : (ytState && ytState.result ? `${ytState.result.height}p` : (ytAuto ? '自動監視' : ''));
 }
 
 let stopArmedUntil = 0;
@@ -2085,6 +2089,157 @@ $('#btn-copylog').addEventListener('click', async () => {
 });
 $('#link-main').addEventListener('focus', e => e.target.select());
 
+/* ---------------- YouTube (HD リンク作成)---------------- */
+let ytState = null;
+let ytCopiedUntil = 0;
+let ytSettingsBusy = false;
+
+function fmtYtRemaining(expiresUnix) {
+  const rem = Math.max(0, Math.floor((expiresUnix || 0) - Date.now() / 1000));
+  if (rem <= 60) return '期限切れ間近(再取得してください)';
+  const h = Math.floor(rem / 3600);
+  const m = Math.floor((rem % 3600) / 60);
+  return h > 0 ? `残り ${h}時間${m}分` : `残り ${m}分`;
+}
+
+async function refreshYt() {
+  try {
+    const y = await api('/api/yt');
+    if (y && typeof y.busy === 'boolean') {
+      ytState = y;
+      renderYouTube();
+      if (settings) renderSummaries();
+    }
+  } catch { /* 次回 */ }
+}
+
+function renderYouTube() {
+  if (settings && !ytSettingsBusy) {
+    $('#set-yt-clipboard').checked = !!settings.yt_clipboard;
+    $('#set-yt-vrclog').checked = !!settings.yt_vrclog;
+    $('#set-yt-allow720').checked = !!settings.yt_allow720;
+    $('#set-yt-auto-update').checked = settings.yt_auto_update !== false;
+  }
+  const y = ytState || { busy: false, message: '', error: '', result: null, history: [], engine: {} };
+  const busy = !!y.busy;
+  $('#btn-yt-resolve').disabled = busy;
+  $('#btn-yt-force').disabled = busy;
+  $('#btn-yt-resolve').textContent = busy ? '取得中…' : 'リンクを作る';
+  $('#yt-status').textContent = busy ? (y.message || 'HD リンクを取得しています…') : (y.message || 'URL を入力して「リンクを作る」を押してください');
+
+  const errEl = $('#yt-error');
+  errEl.hidden = !y.error;
+  if (y.error) errEl.textContent = y.error;
+
+  const res = y.result;
+  const card = $('#yt-result-card');
+  card.hidden = !res;
+  if (res) {
+    $('#yt-res-title').textContent = res.title || res.video_id || '';
+    $('#yt-res-meta').textContent = `${res.height || 1080}p · ${fmtYtRemaining(res.expires_unix)}`;
+    const urlInput = $('#yt-res-url');
+    if (document.activeElement !== urlInput) urlInput.value = res.url || '';
+    $('#btn-yt-copy').textContent = Date.now() < ytCopiedUntil ? '✓ コピー済み' : 'コピー';
+  }
+
+  const eng = y.engine || {};
+  const ytVer = eng.yt_dlp || '不明';
+  const ejsVer = eng.yt_dlp_ejs || '不明';
+  $('#yt-engine-ver').textContent = `yt-dlp ${ytVer} / yt-dlp-ejs ${ejsVer}`;
+  $('#yt-engine-msg').textContent = eng.updating ? '更新を確認しています…' : (eng.message || 'PyPI から最新版の取得ができます');
+  $('#btn-yt-update').disabled = !!eng.updating;
+  $('#btn-yt-update').textContent = eng.updating ? '更新中…' : '今すぐ更新';
+
+  const hist = Array.isArray(y.history) ? y.history : [];
+  const listEl = $('#yt-history-list');
+  $('#yt-history-empty').hidden = hist.length > 0;
+  listEl.hidden = hist.length === 0;
+  const sig = JSON.stringify(hist);
+  if (listEl.dataset.sig !== sig) {
+    listEl.dataset.sig = sig;
+    listEl.replaceChildren(...hist.map(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cell choice yt-hist-item';
+      const text = document.createElement('span');
+      text.className = 'cell-text';
+      const label = document.createElement('span');
+      label.className = 'cell-label';
+      label.textContent = item.title || item.video_id || '';
+      const sub = document.createElement('span');
+      sub.className = 'cell-sub mono';
+      sub.textContent = item.url || '';
+      text.append(label, sub);
+      btn.append(text);
+      btn.addEventListener('click', () => {
+        $('#yt-url').value = item.url || '';
+        $('#yt-url').focus();
+        toast('履歴から URL を入力しました');
+      });
+      return btn;
+    }));
+  }
+}
+
+async function submitYtResolve(force) {
+  const url = ($('#yt-url').value || '').trim();
+  const r = await api('/api/yt/resolve', { url, force: !!force, allow720: !!(settings && settings.yt_allow720) });
+  if (!r.ok) {
+    toastErr(r.error || '取得を開始できませんでした');
+  } else {
+    ytCopiedUntil = 0;
+    await refreshYt();
+    fastPoll();
+  }
+}
+
+$('#btn-yt-resolve').addEventListener('click', () => submitYtResolve(false));
+$('#btn-yt-force').addEventListener('click', () => submitYtResolve(true));
+$('#yt-url').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitYtResolve(false);
+  }
+});
+$('#btn-yt-copy').addEventListener('click', async () => {
+  const r = await api('/api/yt/copy', {});
+  if (r.ok) {
+    ytCopiedUntil = Date.now() + 2500;
+    toast('HD リンクをコピーしました');
+    renderYouTube();
+  } else {
+    toastErr(r.error || 'コピーできませんでした');
+  }
+});
+$('#btn-yt-update').addEventListener('click', async () => {
+  const r = await api('/api/yt/engine-update', {});
+  if (!r.ok) toastErr(r.error || '更新を始められませんでした');
+  else toast('エンジンの更新を確認しています…');
+  await refreshYt();
+  fastPoll();
+});
+
+async function saveYtSetting(key, checked) {
+  ytSettingsBusy = true;
+  try {
+    const r = await api('/api/yt/settings', { [key]: checked });
+    if (r.ok) {
+      if (settings) settings[key] = checked;
+      if (r.settings && settings) Object.assign(settings, r.settings);
+    } else {
+      toastErr(r.error || '設定を保存できませんでした');
+      renderYouTube();
+    }
+  } finally {
+    ytSettingsBusy = false;
+    fastPoll();
+  }
+}
+$('#set-yt-clipboard').addEventListener('change', e => saveYtSetting('yt_clipboard', e.target.checked));
+$('#set-yt-vrclog').addEventListener('change', e => saveYtSetting('yt_vrclog', e.target.checked));
+$('#set-yt-allow720').addEventListener('change', e => saveYtSetting('yt_allow720', e.target.checked));
+$('#set-yt-auto-update').addEventListener('change', e => saveYtSetting('yt_auto_update', e.target.checked));
+
 /* ---------------- 取得ループ ---------------- */
 async function refreshWindows(force) {
   if (!devices) return false;
@@ -2146,6 +2301,9 @@ async function tick() {
                || (state.phase === 'live' && (state.follow || route === 'privacy'))) {                 // 配信中に切り替えられるとき(ウィンドウ配信・画面で始めた切り替えモード)
       await refreshWindows(false);                  // 配信中も、ウィンドウの一覧を、新しくしておく(「映すウィンドウ」を、選び直せるように)
     }
+    if (route === 'youtube' || (ytState && (ytState.busy || (ytState.engine && ytState.engine.updating)))) {
+      await refreshYt();
+    }
     render();
   } catch {
     failures++;
@@ -2155,9 +2313,10 @@ async function tick() {
   }
   const phase = state && state.phase;
   const appUpdating = state && state.app_update && ['checking', 'downloading', 'verifying', 'extracting', 'restarting'].includes(state.app_update.state);
+  const ytBusy = ytState && (ytState.busy || (ytState.engine && ytState.engine.updating));
   const wanted = fastWanted;
   fastWanted = false;
-  schedulePoll(wanted ? 150 : (phase === 'starting' || phase === 'stopping' || appUpdating ? 350 : (phase === 'live' ? 500 : 1000)));
+  schedulePoll(wanted ? 150 : (phase === 'starting' || phase === 'stopping' || appUpdating || ytBusy ? 350 : (phase === 'live' ? 500 : 1000)));
 }
 
 (async function init() {
@@ -2168,6 +2327,7 @@ async function tick() {
     forceSimpleSettings();
     PRESET_PREV = settings.preset === 'custom' ? 'compat' : settings.preset;
     devices = await api('/api/devices');
+    await refreshYt();
     render();
     loadProfiles();
   } catch { /* tick が再試行する */ }

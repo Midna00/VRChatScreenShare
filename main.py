@@ -196,7 +196,11 @@ def main() -> int:
     ap.add_argument("--no-window", action="store_true", help="ウィンドウを開かずサーバーだけ起動(テスト用)")
     ap.add_argument("--start", action="store_true", help="起動したら、前回の設定で、すぐ、配信を始める")
     ap.add_argument("--set", metavar="名前", default="", help="起動したら、この名前の設定セットを適用する(--start と、いっしょに使える)")
+    ap.add_argument("--yt-worker", type=Path, help=argparse.SUPPRESS)
     ns = ap.parse_args()
+    if ns.yt_worker:
+        import youtube
+        return youtube.run_worker(ns.yt_worker)
 
     logbuf = setup_logging()
     log.info("起動 v%s", server.VERSION)

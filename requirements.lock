@@ -7,3 +7,5 @@ altgraph==0.17.5
 pefile==2024.8.26
 pywin32-ctypes==0.2.3
 packaging==26.3
+yt-dlp==2026.12.06
+yt-dlp-ejs==0.9.0

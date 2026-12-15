@@ -32,6 +32,7 @@ import speedtest
 import paths
 import selftest
 import diagnose
+import youtube
 
 VERSION = "1.4.0"
 APP_TITLE = "VRChat 画面配信"
@@ -178,6 +179,12 @@ class AppServer:
         self.last_control: dict = {"seq": 0, "action": "", "ok": True, "msg": ""}
         self._starting = False                       # 配信を始めている最中(streamer.phase が変わるまでの、わずかな間も、回線テストを断る)
         self.profiles = profiles.ProfileStore(paths.settings_file().with_name("profiles.json"))
+        self.yt = youtube.Service(paths.data_dir() / "youtube")
+        self._yt_stop = threading.Event()
+        self._yt_clip_mon = youtube.ClipboardMonitor()
+        self._yt_clip_mon.sequence = youtube.clipboard_sequence()
+        self._yt_vrc_watcher = youtube.VrcLogWatcher()
+        self._yt_vrc_recent: dict[str, float] = {}
         self.last_seen = time.time()
         app = self
 
@@ -203,9 +210,15 @@ class AppServer:
 
     def start(self) -> None:
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self._yt_watch_loop, daemon=True).start()
         self.devices.refresh_async()
 
     def stop(self) -> None:
+        self._yt_stop.set()
+        try:
+            self.yt.stop()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.hk.stop()
         except Exception:  # noqa: BLE001
@@ -332,7 +345,7 @@ class AppServer:
         routes_get = {"/api/ping": self._ping, "/api/state": self._state, "/api/devices": self._devices,
                       "/api/sessions": self._sessions, "/api/components": self._components, "/api/profiles": self._profiles,
                       "/api/idle-image": self._idle_image, "/api/app-update": self._app_update,
-                      "/api/phonecam/qr": self._phonecam_qr}
+                      "/api/phonecam/qr": self._phonecam_qr, "/api/yt": self._yt_state}
         routes_post = {"/api/start": self._start, "/api/stop": self._stop, "/api/settings": self._save,
                        "/api/copy": self._copy, "/api/dismiss": self._dismiss, "/api/selftest": self._selftest,
                        "/api/refresh": self._refresh, "/api/quit": self._quit,
@@ -343,7 +356,9 @@ class AppServer:
                        "/api/profiles/save": self._profile_save, "/api/profiles/apply": self._profile_apply,
                        "/api/profiles/delete": self._profile_delete, "/api/idle-image/clear": self._idle_clear,
                        "/api/control": self._control, "/api/open-videos": self._open_videos,
-                       "/api/window": self._window, "/api/blackout": self._blackout, "/api/diagnose": self._diagnose, "/api/pip": self._pip, "/api/rotate-link": self._rotate_link, "/api/phonecam/rotate": self._phonecam_rotate, "/api/low-priority": self._low_priority, "/api/world": self._world, "/api/resync": self._resync}
+                       "/api/window": self._window, "/api/blackout": self._blackout, "/api/diagnose": self._diagnose, "/api/pip": self._pip, "/api/rotate-link": self._rotate_link, "/api/phonecam/rotate": self._phonecam_rotate, "/api/low-priority": self._low_priority, "/api/world": self._world, "/api/resync": self._resync,
+                       "/api/yt/resolve": self._yt_resolve, "/api/yt/copy": self._yt_copy,
+                       "/api/yt/engine-update": self._yt_engine_update, "/api/yt/settings": self._yt_settings}
         if method == "GET" and path in routes_get:
             self._json(h, 200, routes_get[path](query))
             return
@@ -464,6 +479,11 @@ class AppServer:
                 self.updater.check_in_background(delay=20.0)
         except Exception:  # noqa: BLE001 (更新の失敗で、起動を妨げない)
             log.exception("部品の更新の確認を始められません")
+        try:
+            if self.settings.yt_auto_update:
+                self.yt.start_engine_update(force=False)
+        except Exception:  # noqa: BLE001
+            log.exception("YouTube 取得エンジンの更新確認を始められません")
 
     def _app_update(self, _q) -> dict:
         return self.app_updater.snapshot()
@@ -989,3 +1009,93 @@ class AppServer:
     def _quit(self, _b) -> tuple[int, dict]:
         threading.Thread(target=self.on_quit, daemon=True).start()
         return 202, {"ok": True}
+
+    # -- YouTube (VRCStream) --
+    YT_SETTING_KEYS = ("yt_clipboard", "yt_vrclog", "yt_auto_update", "yt_allow720")
+
+    def _yt_watch_loop(self) -> None:
+        while not self._yt_stop.wait(0.75):
+            try:
+                if self.settings.yt_clipboard:
+                    seq = youtube.clipboard_sequence()
+                    if seq is not None and seq != self._yt_clip_mon.sequence:
+                        text = youtube.read_clipboard_text()
+                        watch_url = self._yt_clip_mon.feed(text, seq, enabled=True)
+                        if watch_url and not self.yt.snapshot()["busy"]:
+                            self.yt.submit(
+                                watch_url,
+                                allow720=self.settings.yt_allow720,
+                                on_done=lambda res: copy_to_clipboard(res["url"]),
+                                auto_update_on_fail=self.settings.yt_auto_update,
+                            )
+                if self.settings.yt_vrclog:
+                    for watch_url in self._yt_vrc_watcher.poll():
+                        vid, _ = youtube.canonical_url(watch_url)
+                        now = time.monotonic()
+                        if now - self._yt_vrc_recent.get(vid, -999.0) < 20.0:
+                            continue
+                        self._yt_vrc_recent[vid] = now
+                        if not self.yt.snapshot()["busy"]:
+                            self.yt.submit(
+                                watch_url,
+                                allow720=self.settings.yt_allow720,
+                                auto_update_on_fail=self.settings.yt_auto_update,
+                            )
+            except Exception:  # noqa: BLE001
+                log.exception("YouTube 自動検知ループでエラー")
+
+    def _yt_state(self, _q) -> dict:
+        return self.yt.snapshot()
+
+    def _yt_resolve(self, body: dict) -> tuple[int, dict]:
+        url = body.get("url")
+        force = body.get("force", False)
+        allow720 = body.get("allow720")
+        if allow720 is None:
+            allow720 = self.settings.yt_allow720
+        if not isinstance(url, str) or not isinstance(force, bool) or not isinstance(allow720, bool):
+            return 400, {"ok": False, "error": "URL または設定の形式が不正です"}
+        try:
+            youtube.canonical_url(url)
+        except ValueError as e:
+            return 400, {"ok": False, "error": str(e)}
+        if self.yt.snapshot()["busy"]:
+            return 409, {"ok": False, "error": "別の動画を変換中です"}
+        ok, msg = self.yt.submit(
+            url,
+            force=force,
+            allow720=allow720,
+            auto_update_on_fail=self.settings.yt_auto_update,
+        )
+        if not ok:
+            code = 409 if "変換中" in msg else 400
+            return code, {"ok": False, "error": msg}
+        return 200, {"ok": True}
+
+    def _yt_copy(self, _body: dict) -> tuple[int, dict]:
+        res = self.yt.snapshot().get("result")
+        url = res.get("url") if isinstance(res, dict) else None
+        if not url:
+            return 404, {"ok": False, "error": "まだ取得した結果がありません"}
+        return (200, {"ok": True}) if copy_to_clipboard(url) else (500, {"ok": False, "error": "コピーできませんでした"})
+
+    def _yt_engine_update(self, _body: dict) -> tuple[int, dict]:
+        self.yt.start_engine_update(force=True)
+        return 202, {"ok": True}
+
+    def _yt_settings(self, body: dict) -> tuple[int, dict]:
+        patch: dict[str, bool] = {}
+        for k in self.YT_SETTING_KEYS:
+            if k not in body:
+                continue
+            v = body[k]
+            if not isinstance(v, bool):
+                return 400, {"ok": False, "error": f"{k} は true か false で指定してください"}
+            patch[k] = v
+        if not patch:
+            return 400, {"ok": False, "error": "変える項目がありません"}
+        self.settings = replace(self.settings, **patch)
+        self._persist()
+        if patch.get("yt_clipboard"):
+            self._yt_clip_mon.sequence = youtube.clipboard_sequence()
+        return 200, {"ok": True, "settings": asdict(self.settings)}

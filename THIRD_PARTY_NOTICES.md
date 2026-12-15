@@ -11,6 +11,9 @@
 | PortAudio(PyAudioWPatch に内蔵) | 音声の入出力 | MIT(Copyright (c) 1999-2006 Ross Bencina and Phil Burk) | `licenses/PortAudio-LICENSE.txt` | http://www.portaudio.com/ |
 | Python 3.12(OpenSSL・libffi・bzip2・xz などの同梱物を含む) | 実行環境 | PSF License ほか | `licenses/Python-3.12-LICENSE.txt` | https://www.python.org/ |
 | PyInstaller 6.22.3(起動部分) | exe の作成 | GPL-2.0 と、作った exe の配布を認める例外 | `licenses/PyInstaller-COPYING.txt` | https://pyinstaller.org/ |
+| Node.js v24.19.0 | YouTube 形式の署名解析(JS ランタイム) | MIT License ほか同梱ライブラリ | `licenses/Node-LICENSE.txt` | https://nodejs.org/ |
+| yt-dlp 2026.12.06 | YouTube 動画形式の取得 | The Unlicense | `licenses/yt-dlp-LICENSE.txt` | https://github.com/yt-dlp/yt-dlp |
+| yt-dlp-ejs 0.9.0(内蔵 JS: astring 1.9.0 / meriyah 7.4.2) | yt-dlp 用 YouTube JS 解析 | The Unlicense / MIT(astring) / ISC(meriyah) | `licenses/yt-dlp-ejs-LICENSE.txt` | https://github.com/yt-dlp/ejs |
 
 ## 同梱している FFmpeg(LGPL)
 
@@ -52,3 +55,7 @@ TopazChat の部品は、同梱していません。映像の配信は試験運�
 ## 部品の自動更新について
 
 「設定」の「部品の更新」で、MediaMTX・cloudflared・FFmpeg の自動更新を、有効にしている場合、各部品の公式のリリース(上の配布元)から、最新版を取得することがあります。FFmpeg は、LGPL でビルドされた共有ライブラリ版(`lgpl-shared`)だけを、取得します(GPL 版は、入れません)。取得した部品は、元のライセンスのまま、ユーザーのデータフォルダに置かれ、同梱の部品は、書き換えません。
+
+## YouTube 取得エンジン(yt-dlp / yt-dlp-ejs)の自動更新について
+
+「YouTube」画面の「取得エンジンを自動で更新」が有効な場合(または「今すぐ更新」を押したとき)、PyPI(`pypi.org` / `files.pythonhosted.org`)から `yt-dlp` と `yt-dlp-ejs` の純粋 Python wheel(`py3-none-any.whl`)を取得し、PyPI の SHA-256 と照合したうえで `%LOCALAPPDATA%\VRChatScreenShare\youtube\yt-dlp-overlay` に展開します。GPL の追加依存(`mutagen` 等)は導入しません。

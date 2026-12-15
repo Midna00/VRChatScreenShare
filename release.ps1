@@ -80,6 +80,7 @@ $stage = Join-Path $root 'build\stage'
 if (-not (Test-Path 'dist')) { New-Item -ItemType Directory -Path 'dist' | Out-Null }
 python -m PyInstaller --noconfirm --clean --name $name --noconsole --icon "$root\assets\icon.ico" `
     --add-data "$root\ui;ui" --add-data "$root\bin;bin" --add-data "$root\scripts;scripts" `
+    --collect-all yt_dlp --collect-all yt_dlp_ejs `
     --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
     --distpath "$stage" --workpath "$root\build\work" --specpath "$root\build" "$root\main.py"
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }

@@ -23,6 +23,7 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 | `GET /api/components` | 部品(MediaMTX・cloudflared・ffmpeg)の版と、更新の状態 |
 | `GET /api/profiles` | 設定セットの一覧 |
 | `GET /api/idle-image` | 待機の画像の有無 |
+| `GET /api/yt` | YouTube HD リンク変換の現在状態・結果・履歴・エンジン版(`youtube.Service.snapshot()`) |
 
 ### 配信の開始・停止・設定
 | 経路 | 本文 | 内容 |
@@ -58,6 +59,14 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 | `POST /api/open-sound-settings` / `POST /api/open-videos` | Windows の音量設定 / 録画の保存先を、エクスプローラで開く(開く先は、固定) |
 | `POST /api/profiles/save|apply|delete` | 設定セット(`/api/profiles` 配下) |
 | `POST /api/idle-image/upload` | 待機の画像のアップロード(画像のバイト列。検査して、安全な PNG に作り直す) |
+
+### YouTube HD リンク作成(配信中でも使用可能)
+| 経路 | 本文 | 検証・動作 |
+|---|---|---|
+| `POST /api/yt/resolve` | `{url, force?, allow720?}` | YouTube URL を正規化して変換を開始(200 `{"ok": true}`)。URL 不正は 400、変換中は 409 |
+| `POST /api/yt/copy` | `{}` | 現在の変換結果のリンクを `copy_to_clipboard` でコピー。結果がなければ 404。任意の文字列はコピーしない |
+| `POST /api/yt/engine-update` | `{}` | 裏で `yt-dlp` / `yt-dlp-ejs` の更新確認を始める(202) |
+| `POST /api/yt/settings` | `{yt_clipboard?, yt_vrclog?, yt_auto_update?, yt_allow720?}` | YouTube 関連設定の更新・保存。bool 以外または該当キーなしは 400。配信中でも 200 |
 
 ## 追加するときの約束
 1. 型を厳密に検証する(`bool` は `int` でもあるので、`isinstance(x, bool)` を先に弾く)。

@@ -303,6 +303,10 @@ class Settings:
     # S4: 既定はオフ。判定に使うのは ffmpeg の進み(PC の負荷)だけで、回線の混雑には反応しない。下げるときに配信を数秒止めて立て直す
     adaptive_bitrate: bool = False  # PC の負荷で映像の出力が遅れ続けたとき、自動でビットレートを下げる
     notify_sound: bool = True    # 回線復帰やリンク変更・ワールド移動を音で知らせる
+    yt_clipboard: bool = False   # YouTube: クリップボードの YouTube URL を自動で変換してコピーする
+    yt_vrclog: bool = False      # YouTube: VRChat のログで再生しようとした YouTube URL を自動で変換する
+    yt_auto_update: bool = True  # YouTube: 取得エンジン(yt-dlp / yt-dlp-ejs)を自動で更新する
+    yt_allow720: bool = False    # YouTube: 1080p がないとき 720p の HLS リンクを許可する
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":

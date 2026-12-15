@@ -47,6 +47,7 @@
   <nav id="sidebar" class="sidebar" aria-label="メニュー">
     <div class="side-title">VRChat 画面配信</div>
     <a class="side-item" href="#/" data-route="home"><svg class="ico"><use href="#i-home"/></svg><span>ホーム</span></a>
+    <a class="side-item" href="#/settings/youtube" data-route="youtube"><svg class="ico"><use href="#i-film"/></svg><span>YouTube</span></a>
     <div class="side-head">基本</div>
     <a class="side-item" href="#/settings/quality" data-route="quality"><svg class="ico"><use href="#i-sparkle"/></svg><span>画質</span></a>
     <a class="side-item" href="#/settings/audio" data-route="audio"><svg class="ico"><use href="#i-speaker"/></svg><span>音声</span></a>
@@ -297,6 +298,9 @@
       <!-- ===== 設定の一覧(狭い画面) ===== -->
       <section id="page-settings" class="page" data-title="設定" hidden>
         <h1 class="large-title">設定</h1>
+        <div class="group">
+          <a class="cell nav" href="#/settings/youtube"><span class="cell-icon"><svg class="ico"><use href="#i-film"/></svg></span><span class="cell-label">YouTube</span><span class="cell-value" id="val-youtube"></span><svg class="chev"><use href="#i-chev-r"/></svg></a>
+        </div>
         <h2 class="group-title first">基本</h2>
         <div class="group">
           <a class="cell nav" href="#/settings/quality"><span class="cell-icon"><svg class="ico"><use href="#i-sparkle"/></svg></span><span class="cell-label">画質</span><span class="cell-value" id="val-quality"></span><svg class="chev"><use href="#i-chev-r"/></svg></a>
@@ -759,6 +763,63 @@
         <h1 class="large-title">ほかのリンク</h1>
         <div class="group" id="more-list"></div>
         <p class="footnote">同じ LAN の人は、RTSP(低遅延)を使えます。VRChat のビデオプレイヤーに貼って使います。</p>
+      </section>
+
+      <!-- ===== YouTube (HD リンク作成) ===== -->
+      <section id="page-youtube" class="page" data-title="YouTube" hidden>
+        <h1 class="large-title">YouTube</h1>
+        <p class="lead">YouTube の URL から、VRChat で再生できる音声付き 1080p のリンクを作ります(ログイン・Cookie 不要)。</p>
+
+        <div class="group">
+          <label class="cell yt-url-cell">
+            <span class="cell-label">動画 URL</span>
+            <input id="yt-url" type="text" class="yt-url-input" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="youtube.com/watch?v=... を貼り付け" aria-label="YouTube の動画 URL">
+          </label>
+          <div class="cell yt-actions-cell">
+            <span class="cell-sub" id="yt-status" role="status">URL を入力して「リンクを作る」を押してください</span>
+            <span class="profile-btns">
+              <button type="button" class="btn primary small" id="btn-yt-resolve">リンクを作る</button>
+              <button type="button" class="btn small" id="btn-yt-force">再取得</button>
+            </span>
+          </div>
+        </div>
+        <div id="yt-error" class="notice error" role="alert" hidden></div>
+
+        <div class="card linkcard yt-result-card" id="yt-result-card" hidden>
+          <div class="card-label" id="yt-res-title"></div>
+          <p class="card-note yt-res-meta" id="yt-res-meta"></p>
+          <div class="linkbox ready" id="yt-res-box">
+            <input id="yt-res-url" type="text" readonly spellcheck="false" autocomplete="off" aria-label="取得した YouTube HD リンク">
+            <button type="button" class="btn tint small" id="btn-yt-copy">コピー</button>
+          </div>
+        </div>
+
+        <h2 class="group-title">自動変換と画質</h2>
+        <div class="group">
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">クリップボードの URL を自動変換してコピー</span><span class="cell-sub">YouTube の URL をコピーすると自動でリンクを作り、クリップボードを置き換えます。</span></span>
+            <input id="set-yt-clipboard" type="checkbox" role="switch" class="switch"></label>
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">VRChat で再生した URL を自動変換</span><span class="cell-sub">VRChat のログから YouTube の再生を検知してリンクを作ります(自動コピーはしません)。</span></span>
+            <input id="set-yt-vrclog" type="checkbox" role="switch" class="switch"></label>
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">1080p がなければ 720p を許可</span><span class="cell-sub">1080p の音声付き HLS がない動画では 720p を取得します。</span></span>
+            <input id="set-yt-allow720" type="checkbox" role="switch" class="switch"></label>
+          <label class="cell switch-cell"><span class="cell-text"><span class="cell-label">取得エンジンを自動で更新</span><span class="cell-sub">起動時(24 時間ごと)や失敗時に yt-dlp / yt-dlp-ejs を PyPI から更新します。</span></span>
+            <input id="set-yt-auto-update" type="checkbox" role="switch" class="switch"></label>
+        </div>
+
+        <h2 class="group-title">取得エンジン</h2>
+        <div class="group">
+          <div class="cell">
+            <span class="cell-text">
+              <span class="cell-label" id="yt-engine-ver">確認中…</span>
+              <span class="cell-sub" id="yt-engine-msg" role="status">yt-dlp / yt-dlp-ejs</span>
+            </span>
+            <button type="button" class="btn small" id="btn-yt-update">今すぐ更新</button>
+          </div>
+        </div>
+
+        <h2 class="group-title">履歴(新しい順・最大 20 件)</h2>
+        <div class="group" id="yt-history-list"></div>
+        <p class="footnote" id="yt-history-empty">まだ変換履歴がありません。</p>
       </section>
 
     </main>

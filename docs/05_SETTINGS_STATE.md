@@ -5,6 +5,8 @@
 
 歌詞のタイミングの調整は、別のファイル `%LOCALAPPDATA%\VRChatScreenShare\lyric_offsets.json`(`{"歌手|曲名": 秒}`。正 = 遅らせる。±10 秒まで、300 曲まで。壊れていれば、空とみなす)。
 
+YouTube HD リンク機能のデータは `%LOCALAPPDATA%\VRChatScreenShare\youtube\` に保存する(`history.json` 最大 20 件の変換履歴・googlevideo の期限付き URL は保存しない、`<video_id>-HD-url.txt` / `<video_id>-summary.json` 期限付きキャッシュ、`yt-dlp-overlay/` 更新用オーバーレイ)。
+
 | 項目 | 型・既定 | 意味 |
 |---|---|---|
 | `source` | str | `monitor` / `window` / `music` / `test` |
@@ -26,6 +28,8 @@
 | `low_priority` | **False** | 配信用のプロセスを、低い優先度にする |
 | `world_watch` / `world_autocopy` | True / False | ワールド移動の検知 / 移動したら、リンクをコピー |
 | `lyrics` / `auto_update` | | 音楽モードの歌詞 / 部品の自動更新 |
+| `yt_clipboard` / `yt_vrclog` | False / False | YouTube: クリップボード自動変換コピー / VRChat ログ自動検知 |
+| `yt_auto_update` / `yt_allow720` | True / False | YouTube: エンジンの自動更新 / 1080p がないときの 720p 許可 |
 
 ### プリセット(`PRESETS`)
 | 名前 | 高さ | fps | kbps | 区間 | プロファイル | 想定 |
