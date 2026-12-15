@@ -1,0 +1,396 @@
+// proccap: 特定のアプリ(プロセスツリー)が出している音だけを取り込み、標準出力へ生の PCM(48000Hz / 2ch / s16le)で流す。
+// Windows 10 2004 以降の「プロセス単位のループバック」(ActivateAudioInterfaceAsync)を使う。
+//
+// 使い方:  proccap.exe --exe Spotify.exe     (そのアプリが起動していなければ、起動するまで待つ)
+//          proccap.exe --pid 1234
+//          proccap.exe --list                 (音を出しているアプリ候補ではなく、起動中の実行ファイル名の一覧)
+// 標準出力: PCM。標準エラー: 状態の行("ready pid=…" / "waiting" / "error …")。
+// ビルド: build.ps1 が、Windows 標準の csc.exe(C# 5)でコンパイルし、bin\proccap.exe にする。
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+static class ProcCap
+{
+    const int RATE = 48000, CH = 2, BITS = 16;
+
+    // ---- COM ----
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IActivateAudioInterfaceCompletionHandler
+    {
+        void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op);
+    }
+
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IActivateAudioInterfaceAsyncOperation
+    {
+        void GetActivateResult(out int activateResult, [MarshalAs(UnmanagedType.IUnknown)] out object activatedInterface);
+    }
+
+    [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAgileObject { }
+
+    [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient
+    {
+        [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr audioSessionGuid);
+        [PreserveSig] int GetBufferSize(out uint n);
+        [PreserveSig] int GetStreamLatency(out long l);
+        [PreserveSig] int GetCurrentPadding(out uint p);
+        [PreserveSig] int IsFormatSupported(int shareMode, IntPtr fmt, out IntPtr closest);
+        [PreserveSig] int GetMixFormat(out IntPtr fmt);
+        [PreserveSig] int GetDevicePeriod(out long def, out long min);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr h);
+        [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+    }
+
+    [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioCaptureClient
+    {
+        [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devPos, out ulong qpcPos);
+        [PreserveSig] int ReleaseBuffer(uint frames);
+        [PreserveSig] int GetNextPacketSize(out uint frames);
+    }
+
+    [DllImport("Mmdevapi.dll", ExactSpelling = true, PreserveSig = false)]
+    static extern void ActivateAudioInterfaceAsync(
+        [MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        IntPtr activationParams,
+        IActivateAudioInterfaceCompletionHandler completionHandler,
+        out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+    class Handler : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        public int Hr = -1;
+        public object Iface;
+        public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op)
+        {
+            try { op.GetActivateResult(out Hr, out Iface); }
+            catch (Exception) { Hr = -2; }
+            Done.Set();
+        }
+    }
+
+    // ---- プロセス一覧 ----
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PROCESSENTRY32
+    {
+        public uint dwSize, cntUsage, th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID, cntThreads, th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr h, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr h, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    static List<PROCESSENTRY32> Snapshot()
+    {
+        var list = new List<PROCESSENTRY32>();
+        IntPtr h = CreateToolhelp32Snapshot(2, 0);   // TH32CS_SNAPPROCESS
+        if (h == IntPtr.Zero || h == new IntPtr(-1)) return list;
+        try
+        {
+            var e = new PROCESSENTRY32();
+            e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+            if (Process32FirstW(h, ref e))
+            {
+                do { list.Add(e); } while (Process32NextW(h, ref e));
+            }
+        }
+        finally { CloseHandle(h); }
+        return list;
+    }
+
+    // 同じ名前のプロセスのうち、親が同じ名前ではないもの(=ツリーの根)。
+    static int FindRoot(string exe)
+    {
+        var all = Snapshot();
+        var same = new List<PROCESSENTRY32>();
+        foreach (var p in all)
+            if (string.Equals(p.szExeFile, exe, StringComparison.OrdinalIgnoreCase)) same.Add(p);
+        var ids = new HashSet<uint>();
+        foreach (var p in same) ids.Add(p.th32ProcessID);
+        foreach (var p in same)
+            if (!ids.Contains(p.th32ParentProcessID)) return (int)p.th32ProcessID;
+        return same.Count > 0 ? (int)same[0].th32ProcessID : 0;
+    }
+
+    // プロセスが生きているか。ハンドルを開かずに、プロセスの一覧で調べる
+    // (ゲームの不正対策ソフトは、ゲームのプロセスへのハンドルを監視するので、Process.GetProcessById は使わない)。
+    static bool Alive(int pid)
+    {
+        foreach (var p in Snapshot()) if (p.th32ProcessID == (uint)pid) return true;
+        return false;
+    }
+
+    static void Log(string s)
+    {
+        try { Console.Error.WriteLine(s); Console.Error.Flush(); } catch (Exception) { }
+    }
+
+    // ---- 取り込み ----
+    static IAudioClient Activate(int pid)
+    {
+        // AUDIOCLIENT_ACTIVATION_PARAMS { type=1(PROCESS_LOOPBACK), pid, mode=0(INCLUDE_TARGET_PROCESS_TREE) } を、VT_BLOB の PROPVARIANT で渡す
+        IntPtr prm = Marshal.AllocHGlobal(12);
+        Marshal.WriteInt32(prm, 0, 1);
+        Marshal.WriteInt32(prm, 4, pid);
+        Marshal.WriteInt32(prm, 8, 0);
+        int pvSize = IntPtr.Size == 8 ? 24 : 16;
+        IntPtr pv = Marshal.AllocHGlobal(pvSize);
+        for (int i = 0; i < pvSize; i++) Marshal.WriteByte(pv, i, 0);
+        Marshal.WriteInt16(pv, 0, 0x41);                 // VT_BLOB
+        Marshal.WriteInt32(pv, 8, 12);                   // cbSize
+        Marshal.WriteIntPtr(pv, IntPtr.Size == 8 ? 16 : 12, prm);   // pBlobData
+        try
+        {
+            var h = new Handler();
+            IActivateAudioInterfaceAsyncOperation op;
+            ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, pv, h, out op);
+            if (!h.Done.WaitOne(5000)) throw new Exception("activation timeout");
+            if (h.Hr < 0) throw new Exception("activation failed 0x" + h.Hr.ToString("X8"));
+            return (IAudioClient)h.Iface;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pv);
+            Marshal.FreeHGlobal(prm);
+        }
+    }
+
+    // 戻り値: false = 出力先(親プロセス)が閉じた。true = 対象のプロセスが終了した(再探索する)
+    static bool Capture(int pid, Stream stdout)
+    {
+        IAudioClient client = Activate(pid);
+        // WAVEFORMATEX
+        IntPtr fmt = Marshal.AllocHGlobal(18);
+        Marshal.WriteInt16(fmt, 0, 1);                                   // PCM
+        Marshal.WriteInt16(fmt, 2, (short)CH);
+        Marshal.WriteInt32(fmt, 4, RATE);
+        Marshal.WriteInt32(fmt, 8, RATE * CH * BITS / 8);
+        Marshal.WriteInt16(fmt, 12, (short)(CH * BITS / 8));
+        Marshal.WriteInt16(fmt, 14, (short)BITS);
+        Marshal.WriteInt16(fmt, 16, 0);
+        try
+        {
+            // LOOPBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY
+            uint flags = 0x00020000u | 0x80000000u | 0x08000000u;
+            int hr = client.Initialize(0, flags, 2000000, 0, fmt, IntPtr.Zero);   // バッファは 200ms
+            if (hr < 0) throw new Exception("Initialize 0x" + hr.ToString("X8"));
+        }
+        finally { Marshal.FreeHGlobal(fmt); }
+
+        Guid gCap = typeof(IAudioCaptureClient).GUID;
+        object o;
+        int hr2 = client.GetService(ref gCap, out o);
+        if (hr2 < 0) throw new Exception("GetService 0x" + hr2.ToString("X8"));
+        var cap = (IAudioCaptureClient)o;
+        int hr3 = client.Start();
+        if (hr3 < 0) throw new Exception("Start 0x" + hr3.ToString("X8"));
+        Log("ready pid=" + pid);
+
+        int frameBytes = CH * BITS / 8;
+        byte[] buf = new byte[0];
+        int lastCheck = Environment.TickCount;
+        try
+        {
+            while (true)
+            {
+                uint n;
+                int r = cap.GetNextPacketSize(out n);
+                if (r < 0) return true;
+                while (n > 0)
+                {
+                    IntPtr data; uint frames, fl; ulong dp, qp;
+                    if (cap.GetBuffer(out data, out frames, out fl, out dp, out qp) < 0) return true;
+                    int bytes = (int)frames * frameBytes;
+                    if (buf.Length < bytes) buf = new byte[bytes];
+                    if ((fl & 2) != 0) Array.Clear(buf, 0, bytes);        // AUDCLNT_BUFFERFLAGS_SILENT
+                    else Marshal.Copy(data, buf, 0, bytes);
+                    cap.ReleaseBuffer(frames);
+                    try { stdout.Write(buf, 0, bytes); stdout.Flush(); }
+                    catch (IOException) { return false; }
+                    if (cap.GetNextPacketSize(out n) < 0) return true;
+                }
+                Thread.Sleep(10);
+                if (Environment.TickCount - lastCheck > 1000)
+                {
+                    lastCheck = Environment.TickCount;
+                    if (!Alive(pid)) return true;
+                }
+            }
+        }
+        finally
+        {
+            try { client.Stop(); } catch (Exception) { }
+        }
+    }
+
+    // ---- 音を出しているアプリの一覧(Windows の「音量ミキサー」と同じ情報: オーディオセッション) ----
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorClass { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+        [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+        [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr client);
+        [PreserveSig] int UnregisterEndpointNotificationCallback(IntPtr client);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint index, out IMMDevice device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2
+    {
+        [PreserveSig] int GetAudioSessionControl(IntPtr groupId, uint flags, out IntPtr ctl);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr groupId, uint flags, out IntPtr vol);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e);
+    }
+
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator
+    {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl2 session);
+    }
+
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2
+    {
+        // IAudioSessionControl のメソッド(順番を、そのまま)
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string name, ref Guid ctx);
+        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string path);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string path, ref Guid ctx);
+        [PreserveSig] int GetGroupingParam(out Guid g);
+        [PreserveSig] int SetGroupingParam(ref Guid g, ref Guid ctx);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr n);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr n);
+        // IAudioSessionControl2 のメソッド
+        [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetProcessId(out uint pid);
+        [PreserveSig] int IsSystemSoundsSession();
+        [PreserveSig] int SetDuckingPreference(bool optOut);
+    }
+
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioMeterInformation
+    {
+        [PreserveSig] int GetPeakValue(out float peak);
+    }
+
+    // 出力: 1 行 1 セッション。 pid <TAB> 実行ファイル名 <TAB> 状態(0=停止 1=再生中 2=期限切れ) <TAB> 音の大きさ(0〜1)
+    // 複数の出力デバイスにまたがって集める(アプリごとに、別のデバイスへ出していることがあるため)。システム音(通知音)は、出さない。
+    static int Sessions()
+    {
+        var exeByPid = new Dictionary<uint, string>();
+        foreach (var p in Snapshot()) exeByPid[p.th32ProcessID] = p.szExeFile;
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorClass();
+        IMMDeviceCollection devices;
+        if (enumerator.EnumAudioEndpoints(0, 1, out devices) < 0) { Log("error EnumAudioEndpoints"); return 1; }   // eRender, ACTIVE
+        uint n; devices.GetCount(out n);
+        Guid iidMgr = typeof(IAudioSessionManager2).GUID;
+        Guid iidMeter = typeof(IAudioMeterInformation).GUID;
+        var best = new Dictionary<uint, string>();
+        for (uint d = 0; d < n; d++)
+        {
+            IMMDevice dev;
+            if (devices.Item(d, out dev) < 0) continue;
+            object o;
+            if (dev.Activate(ref iidMgr, 23, IntPtr.Zero, out o) < 0) continue;     // CLSCTX_ALL
+            var mgr = (IAudioSessionManager2)o;
+            IAudioSessionEnumerator se;
+            if (mgr.GetSessionEnumerator(out se) < 0) continue;
+            int cnt; se.GetCount(out cnt);
+            for (int i = 0; i < cnt; i++)
+            {
+                IAudioSessionControl2 s;
+                if (se.GetSession(i, out s) < 0) continue;
+                if (s.IsSystemSoundsSession() == 0) continue;
+                uint pid; if (s.GetProcessId(out pid) < 0 || pid == 0) continue;
+                int state; s.GetState(out state);
+                if (state == 2) continue;
+                float peak = 0;
+                try { var m = (IAudioMeterInformation)s; m.GetPeakValue(out peak); } catch (Exception) { }
+                string exe; if (!exeByPid.TryGetValue(pid, out exe)) continue;
+                string line = pid + "\t" + exe + "\t" + state + "\t" + peak.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
+                string old;
+                // 同じプロセスが複数のデバイスに出しているときは、音が大きい方を残す
+                if (!best.TryGetValue(pid, out old) || String.CompareOrdinal(line.Split('\t')[3], old.Split('\t')[3]) > 0) best[pid] = line;
+            }
+        }
+        foreach (var line in best.Values) Console.WriteLine(line);
+        return 0;
+    }
+
+    [MTAThread]
+    static int Main(string[] args)
+    {
+        string exe = null; int pid = 0;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--sessions") return Sessions();
+            if (args[i] == "--exe" && i + 1 < args.Length) exe = args[++i];
+            else if (args[i] == "--pid" && i + 1 < args.Length) int.TryParse(args[++i], out pid);
+            else if (args[i] == "--list")
+            {
+                var names = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in Snapshot()) names[p.szExeFile] = 1;
+                foreach (var k in names.Keys) Console.WriteLine(k);
+                return 0;
+            }
+        }
+        if (exe == null && pid == 0) { Log("usage: proccap --exe NAME | --pid N"); return 2; }
+        Stream stdout = Console.OpenStandardOutput();
+        bool waiting = false;
+        while (true)
+        {
+            int target = pid != 0 ? pid : FindRoot(exe);
+            if (target == 0 || !Alive(target))
+            {
+                if (pid != 0) { Log("error process not found"); return 1; }
+                if (!waiting) { Log("waiting"); waiting = true; }
+                Thread.Sleep(500);
+                continue;
+            }
+            waiting = false;
+            try
+            {
+                if (!Capture(target, stdout)) return 0;      // 出力先が閉じた
+            }
+            catch (Exception e)
+            {
+                Log("error " + e.Message);
+                Thread.Sleep(1000);
+            }
+            if (pid != 0 && !Alive(pid)) return 0;
+        }
+    }
+}

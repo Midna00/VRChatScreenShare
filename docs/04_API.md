@@ -1,0 +1,64 @@
+# 04 画面用 HTTP API
+
+実装: `server.py` の `AppServer`。画面(`ui/app.js`)だけが使う。外部に、公開しない。
+
+## 共通の守り
+- `127.0.0.1` のみで待ち受け。ポートは、起動ごとに変わる。
+- **すべての API は、トークン必須**(ヘッダ `X-Token`。起動のたびに、変わる。`hmac.compare_digest` で比べる)。画面は、`?token=` つきの URL で、開く。
+- `Host` ヘッダは、`127.0.0.1:<port>` か `localhost:<port>` だけ(DNS リバインディング対策)。`Origin` がある場合は、自分のものだけ。POST は、`Content-Type: application/json`(待機の画像のアップロードだけ、画像の型)。本文は、64 KB まで。
+- 戻り値は、JSON。成功は `{"ok": true, ...}`、失敗は `{"ok": false, "error": "<日本語の理由>"}`。状態の衝突は、**409**、入力の不正は、**400**。
+- 配信中に変えられない設定は、`/api/settings` が 409 を返す(画面は、ロックの表示)。
+
+## 経路
+GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次の API。
+
+### 読み取り
+| 経路 | 内容 |
+|---|---|
+| `GET /api/ping` | 生存確認 |
+| `GET /api/state` | **画面が約 1 秒ごとに読む、全部の状態**(05 に形)。`Streamer.snapshot()` + 設定 + ログ(最新 120 行)+ 接続テスト・診断・回線テスト・ホットキーの状態 |
+| `GET /api/devices` | 画面・ウィンドウ・音の入出力・エンコーダ・プリセット・見せたくないウィンドウの候補。デバイスの探索は、裏で(`DeviceCache`) |
+| `GET /api/sessions` | 音を出しているアプリの一覧(ミキサー用) |
+| `GET /api/components` | 部品(MediaMTX・cloudflared・ffmpeg)の版と、更新の状態 |
+| `GET /api/profiles` | 設定セットの一覧 |
+| `GET /api/idle-image` | 待機の画像の有無 |
+
+### 配信の開始・停止・設定
+| 経路 | 本文 | 内容 |
+|---|---|---|
+| `POST /api/start` | `{settings}` | 配信を始める(`Settings.from_dict` で、値を正規化)。idle 以外は 409。回線テスト中も 409 |
+| `POST /api/stop` | — | 停止(202)。診断の実行中なら、世代を進めて、打ち切る |
+| `POST /api/settings` | `{settings}` | 設定の保存。**配信中は 409** |
+| `POST /api/quit` | — | アプリを終了 |
+
+### 配信中の操作
+| 経路 | 本文 | 検証・動作 |
+|---|---|---|
+| `POST /api/control` | `{action}` | `mute` / `hide` / `replay`(ホットキーと同じ)。不明な値は 400 |
+| `POST /api/audio` | `{audio_device}` | 取り込む音を切り替え(同じ形式なら、配信は止まらない) |
+| `POST /api/mixer` | `{exe, vol?, mute?}` | アプリごとの音量(0〜150)・ミュート |
+| `POST /api/window` | `{hwnd}` か `{monitor}` | 映すウィンドウ・画面を、配信中に変える。`hwnd:0` は、自動の追従に戻す。型・範囲を検証(bool・文字列・負数・2^63 以上は 400) |
+| `POST /api/pip` | `{hwnd, corner?, size?}` | ピクチャ・イン・ピクチャ。`hwnd:0` で外す。`corner` ∈ tl/tr/bl/br、`size` は 10〜50(整数。bool 不可)。成功時に、既定値として保存 |
+| `POST /api/blackout` | `{enabled, rules}` | 見せたくないウィンドウのルール(最大 24 件)。配信中も、反映 |
+| `POST /api/rotate-link` | — | リンクの合言葉を作り直す。配信中のみ(409) |
+| `POST /api/low-priority` | `{enabled: bool}` | 配信用のプロセスの優先度。bool 以外は 400。保存もする |
+| `POST /api/world` | `{watch?, autocopy?}` | ワールド移動の見張りの入り切りと、リンクの自動コピー(どちらも bool。両方 None は 400) |
+| `POST /api/copy` | `{key}` | `urls[key]` を、クリップボードへ(`local_hls`/`lan_hls`/`public_hls`/`public_rtsp`/`topaz_rtsp` など) |
+| `POST /api/dismiss` | `{key}` | 警告を消す(`warnings[key]`) |
+
+### 調べる
+| 経路 | 内容 |
+|---|---|
+| `POST /api/selftest` | 接続テスト(配信中のみ)。結果は `state.selftest` |
+| `POST /api/diagnose` | 映らないときの診断(配信中のみ)。結果は `state.diagnosis`。世代番号(`_diag_id`)で、停止後の古い結果を捨てる |
+| `POST /api/speedtest` | 回線テスト(**配信前のみ**)。約 60 MB を送る |
+| `POST /api/refresh` | デバイスの再探索(202) |
+| `POST /api/open-sound-settings` / `POST /api/open-videos` | Windows の音量設定 / 録画の保存先を、エクスプローラで開く(開く先は、固定) |
+| `POST /api/profiles/save|apply|delete` | 設定セット(`/api/profiles` 配下) |
+| `POST /api/idle-image` | 待機の画像のアップロード(画像のバイト列。検査して、安全な PNG に作り直す) |
+
+## 追加するときの約束
+1. 型を厳密に検証する(`bool` は `int` でもあるので、`isinstance(x, bool)` を先に弾く)。
+2. 失敗は、理由つきの 4xx。例外で、500 を返さない。
+3. 配信中に使えない操作は、409 と、理由。
+4. 経路を足したら、`tests/test_*` に、**検証・トークン必須・失敗の 409** の 3 点を、書く。

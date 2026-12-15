@@ -1,0 +1,510 @@
+/* VRChat 画面配信 — デザインは DESIGN.md を参照(Apple Human Interface Guidelines に基づく)
+   階層(大きなタイトル) / 敬意(内容を主役に、半透明のバー) / 奥行き(面の重なり・動き) */
+
+:root {
+  color-scheme: light dark;
+
+  /* ---- 色(Apple のシステムカラーに準拠)---- */
+  --bg: #f2f2f7;                    /* systemGroupedBackground */
+  --bg-side: #e9e9ee;               /* サイドバー */
+  --surface: #ffffff;               /* secondarySystemGroupedBackground */
+  --fill: rgba(120, 120, 128, 0.12);        /* systemFill 系: スライダーの溝・無地ボタン */
+  --fill-2: rgba(120, 120, 128, 0.2);
+  --sep: rgba(60, 60, 67, 0.16);            /* 区切り線(ヘアライン) */
+  --text: #000000;
+  --text-2: rgba(60, 60, 67, 0.62);         /* secondaryLabel */
+  --text-3: rgba(60, 60, 67, 0.34);         /* tertiaryLabel */
+  --accent: #007aff;                        /* 押せるもの・主な操作 だけに使う */
+  --accent-press: #0062cc;
+  --on-accent: #ffffff;
+  --accent-tint: rgba(0, 122, 255, 0.12);
+  --accent-tint-2: rgba(0, 122, 255, 0.2);
+  --link: #0a66d6;
+  --green: #28a745;                         /* 意味を固定: 緑 = 配信中・正常 */
+  --orange: #c25e00;                        /* 橙 = 注意 */
+  --red: #d70015;                           /* 赤 = 停止・エラー */
+  --yellow: #e0a800;
+  --notice-warn-bg: rgba(255, 149, 0, 0.14);
+  --notice-err-bg: rgba(255, 59, 48, 0.12);
+  --bar: color-mix(in srgb, var(--bg) 72%, transparent);   /* 半透明のバー(ナビゲーション・操作) */
+
+  /* ---- 形(連続した角丸に近い、大きめの半径)---- */
+  --r-group: 0.9286rem;
+  --r-ctl: 0.8571rem;
+  --r-btn: 1rem;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0.5rem 1.5rem rgba(0, 0, 0, 0.05);
+  --shadow-thumb: 0 0.1429rem 0.3571rem rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --focus: 0 0 0 0.2143rem rgba(0, 122, 255, 0.45);
+
+  /* ---- 文字(Dynamic Type の標準サイズに対応。基準 1rem = 本文 17pt 相当)---- */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+    "Yu Gothic UI", "Hiragino Sans", "Meiryo UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI",
+    "Yu Gothic UI", "Hiragino Sans", "Meiryo UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --t-large: 700 2.2857rem/1.14 var(--font-display);   /* Large Title */
+  --t-title: 600 1.5714rem/1.2 var(--font-display);    /* Title */
+  --t-head: 600 1.0714rem/1.35 var(--font);             /* Headline */
+  --t-body: 400 1rem/1.5 var(--font);                   /* Body */
+  --t-sub: 400 0.9286rem/1.45 var(--font);              /* Subheadline */
+  --t-foot: 400 0.8571rem/1.5 var(--font);              /* Footnote */
+
+  /* ---- 動き: iOS の標準に近い、減速するカーブ(バネの感触)---- */
+  --spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+
+  --nav-h: 3.2857rem;
+  --bar-h: 6.2857rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e;
+    --bg-side: #161618;
+    --surface: #2c2c2e;
+    --fill: rgba(120, 120, 128, 0.24);
+    --fill-2: rgba(120, 120, 128, 0.36);
+    --sep: rgba(84, 84, 88, 0.55);
+    --text: #ffffff;
+    --text-2: rgba(235, 235, 245, 0.62);
+    --text-3: rgba(235, 235, 245, 0.3);
+    --accent: #0a84ff;
+    --accent-press: #409cff;
+    --accent-tint: rgba(10, 132, 255, 0.2);
+    --accent-tint-2: rgba(10, 132, 255, 0.32);
+    --link: #64a8ff;
+    --green: #30d158;
+    --orange: #ff9f0a;
+    --red: #ff6961;
+    --yellow: #ffd60a;
+    --notice-warn-bg: rgba(255, 159, 10, 0.16);
+    --notice-err-bg: rgba(255, 69, 58, 0.2);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0.5rem 1.5rem rgba(0, 0, 0, 0.25);
+    --shadow-thumb: 0 0.1429rem 0.3571rem rgba(0, 0, 0, 0.45);
+    --focus: 0 0 0 0.2143rem rgba(100, 168, 255, 0.6);
+  }
+}
+
+/* アクセシビリティ: 増すコントラスト・透明度を下げる・強制カラー */
+@media (prefers-contrast: more) {
+  :root { --sep: rgba(0, 0, 0, 0.5); --text-2: #3a3a3f; --text-3: #5a5a60; --accent: #0040dd; --accent-press: #002fa8; --link: #0030b0; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root { --sep: rgba(255, 255, 255, 0.65); --text-2: #e5e5ea; --text-3: #c7c7cc; --accent: #409cff; --on-accent: #000; --accent-press: #7ab8ff; --link: #8ec1ff; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --bar: var(--bg); }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+/* ウィンドウの大きさに合わせて、文字・余白・ボタンが一緒に伸び縮みする(寸法はすべて rem)。
+   500×780 のとき 14px。下限 13px、上限 22px。 */
+html { font-size: clamp(13px, min(2.8vw, 1.9vh), 22px); -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; font: var(--t-body); color: var(--text); background: var(--bg);
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden;
+}
+[hidden] { display: none !important; }
+svg { display: block; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.ico, .chev, .check { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- 全体の枠 ---------- */
+.shell { display: grid; grid-template-columns: 1fr; height: 100vh; }
+.sidebar { display: none; }
+.stage { position: relative; height: 100vh; overflow: hidden; background: var(--bg); }
+
+/* ---------- ナビゲーションバー(半透明。内容が下を流れる)---------- */
+.navbar {
+  position: absolute; z-index: 5; inset: 0 0 auto 0; height: var(--nav-h);
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 0.5714rem;
+  background: var(--bar); -webkit-backdrop-filter: blur(1.7143rem) saturate(180%); backdrop-filter: blur(1.7143rem) saturate(180%);
+}
+.navbar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--sep); opacity: 0; transition: opacity 0.2s var(--ease); }
+.navbar.scrolled::after { opacity: 1; }
+.nav-title { grid-column: 2; font: var(--t-head); text-align: center; opacity: 0; transform: translateY(0.2857rem); transition: opacity 0.2s var(--ease), transform 0.25s var(--spring); white-space: nowrap; }
+.navbar.scrolled .nav-title { opacity: 1; transform: none; }
+.nav-btn {
+  display: inline-flex; align-items: center; gap: 0.1429rem; min-width: 2.7143rem; min-height: 2.7143rem; padding: 0 0.5714rem; border: 0; border-radius: 0.8571rem;
+  background: transparent; color: var(--accent); font: 400 1.0714rem/1 var(--font); cursor: pointer; transition: opacity 0.15s, background 0.15s var(--ease);
+}
+.nav-btn.back { grid-column: 1; justify-self: start; }
+.nav-btn.icon { grid-column: 3; justify-self: end; justify-content: center; }
+.nav-btn .ico { width: 1.5rem; height: 1.5rem; }
+.nav-btn.back .ico { width: 1.3571rem; height: 1.3571rem; margin-left: -0.2857rem; stroke-width: 2.2; }
+.nav-btn:hover { background: var(--accent-tint); }
+.nav-btn:active { opacity: 0.55; }
+
+/* ---------- ページ(内容。ナビゲーションバーの下まで流れる)---------- */
+.pages { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; outline: 0; padding-top: var(--nav-h); }
+.page { max-width: 38rem; margin: 0 auto; padding: 0.2857rem 1.2857rem 2.5rem; }
+.shell[data-route="home"] .page { padding-bottom: calc(var(--bar-h) + 1rem); }
+.page.enter-fwd { animation: push-in 0.4s var(--spring) both; }
+.page.enter-back { animation: pop-in 0.4s var(--spring) both; }
+@keyframes push-in { from { opacity: 0; transform: translateX(2.2857rem); } to { opacity: 1; transform: none; } }
+@keyframes pop-in { from { opacity: 0; transform: translateX(-1.7143rem); } to { opacity: 1; transform: none; } }
+
+h1.large-title { font: var(--t-large); letter-spacing: -0.012em; margin: 0.3571rem 0.1429rem 0.4286rem; }
+h2.group-title.first { margin-top: 0.8rem; }
+h2.group-title { font: 400 0.8571rem/1.3 var(--font); color: var(--text-2); letter-spacing: 0.01em; margin: 1.8571rem 1.1429rem 0.5714rem; text-transform: none; }
+.lead { margin: 0 0.1429rem 1.4286rem; color: var(--text-2); font: var(--t-sub); font-size: 1.0714rem; }
+.footnote { margin: 0.5714rem 1.1429rem 0; font: var(--t-foot); color: var(--text-2); }
+.footnote.about { text-align: center; margin-top: 2.2857rem; color: var(--text-2); }
+.lock-note { margin: 0.2rem 0 0.7143rem; }
+small { display: block; }
+
+/* ---------- セグメントコントロール ---------- */
+.segmented { display: flex; gap: 2px; padding: 2px; border-radius: 0.8571rem; background: var(--fill); }
+.segmented button {
+  flex: 1; min-height: 2.7143rem; padding: 0 0.8571rem; border: 0; border-radius: 0.7143rem; background: transparent;
+  font: 500 1rem/1 var(--font); color: var(--text); cursor: pointer; transition: background 0.22s var(--spring), box-shadow 0.22s var(--spring), transform 0.12s var(--ease);
+}
+.segmented button[aria-checked="true"] { background: var(--surface); font-weight: 600; box-shadow: var(--shadow-thumb); }
+.segmented button:active { transform: scale(0.97); }
+@media (prefers-color-scheme: dark) { .segmented button[aria-checked="true"] { background: #636366; } }
+
+/* ---------- グループ化されたリスト(iOS の「設定」と同じ構造)---------- */
+.group { position: relative; background: var(--surface); border-radius: var(--r-group); overflow: hidden; margin-top: 1.1429rem; }
+.group.choices { margin-top: 0.5714rem; }
+.cell {
+  position: relative; display: flex; align-items: center; gap: 0.8571rem; min-height: 3.2857rem; width: 100%; padding: 0.5714rem 1.1429rem;
+  color: var(--text); text-decoration: none; text-align: left; background: transparent; border: 0; font: inherit; cursor: default;
+  transition: background 0.18s var(--ease);
+}
+.cell + .cell::before { content: ""; position: absolute; top: 0; right: 0; left: 1.1429rem; height: 1px; background: var(--sep); }
+.group:has(.cell-icon) .cell + .cell::before { left: 3.7857rem; }
+a.cell.nav, button.cell, label.cell.pick, label.switch-cell, .cell:has(select) { cursor: pointer; }
+a.cell.nav:hover, button.cell:hover, label.cell.pick:hover, label.switch-cell:hover, label.cell:has(select):hover { background: var(--fill); }
+a.cell.nav:active, button.cell:active { background: var(--fill-2); }
+.cell-icon { flex: none; display: grid; place-items: center; width: 1.9286rem; height: 1.9286rem; border-radius: 0.5rem; background: var(--fill); color: var(--accent); }
+.cell-icon .ico { width: 1.2143rem; height: 1.2143rem; }
+.cell-label { flex: 1; min-width: 0; font: var(--t-body); }
+.cell-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1429rem; }
+.cell-text .cell-label { flex: none; }
+.cell-sub { font: var(--t-foot); color: var(--text-2); overflow-wrap: anywhere; }
+.cell-value { flex: 0 1 auto; max-width: 62%; margin-left: auto; color: var(--text-2); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chev { flex: none; width: 0.7143rem; height: 1.1429rem; color: var(--text-3); stroke-width: 2.4; margin-right: -0.2857rem; }
+.check { flex: none; width: 1.2143rem; height: 1.2143rem; color: var(--accent); stroke-width: 2.4; opacity: 0; transform: scale(0.6); transition: opacity 0.18s var(--ease), transform 0.25s var(--spring); }
+.choice[aria-checked="true"] .check { opacity: 1; transform: none; }
+.inline { display: inline-flex; align-items: center; gap: 0.2857rem; }
+.unit { color: var(--text-2); }
+
+/* 選択(ポップアップ): 右に、現在の値。タップで一覧 */
+select {
+  font: var(--t-body); color: var(--text); appearance: none; -webkit-appearance: none; border: 0; background-color: transparent; cursor: pointer;
+}
+.cell select {
+  flex: 0 1 62%; min-width: 0; margin-left: auto; padding: 0.5714rem 1.5rem 0.5714rem 0; text-align: right; text-align-last: right; color: var(--text-2);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='16' viewBox='0 0 10 16'%3E%3Cpath d='M2 6l3-3 3 3M2 10l3 3 3-3' fill='none' stroke='%238e8e93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 0 center; text-overflow: ellipsis;
+}
+select option { color: #1d1d1f; background: #fff; }
+@media (prefers-color-scheme: dark) { select option { color: #f5f5f7; background: #2c2c2e; } }
+.cell input[type="number"] { width: 5.5rem; text-align: right; border: 0; background: transparent; padding: 0.5714rem 0; color: var(--text-2); font: var(--t-body); }
+.cell input[type="text"] { width: 12rem; max-width: 45%; text-align: left; border: 0; background: var(--fill-2); border-radius: 0.5714rem; padding: 0.5714rem 0.8571rem; color: var(--text); font: var(--t-body); }
+.cell input[type="text"]::placeholder { color: var(--text-2); opacity: 0.8; }
+.cell input[type="text"]:focus { outline: 0; box-shadow: var(--focus); border-radius: 0.4286rem; color: var(--text); }
+label.btn { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.fx-row { display: grid; grid-template-columns: 8.5rem 1fr 3.2rem; align-items: center; gap: 0.7rem; }
+.fx-row .fx-val { text-align: right; color: var(--text-2); font: var(--t-sub); font-variant-numeric: tabular-nums; }
+.hk-row { flex-wrap: nowrap; gap: 0.5rem; }
+.hk-row .cell-text { flex: 1 1 0; min-width: 6.5rem; }
+.hk-row .btn { flex: none; }
+.cell input.hk-input[type="text"] { flex: 0 1 8.5rem; width: 8.5rem; min-width: 5rem; text-align: center; cursor: pointer; margin-right: 0; }
+.cell input.hk-input[type="text"]:focus { box-shadow: var(--focus); background: var(--accent-tint-2); color: var(--link); }
+.idle-thumb { width: 7.5rem; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 0.4286rem; margin-right: 0.8571rem; flex: none; }
+.follow-chip { margin: 0.2rem 0 0.7rem; }
+.cell.rule-row input.rule-title { flex: 1 1 100%; width: 100%; max-width: 100%; margin-top: 0.4286rem; }
+.rule-row { align-items: flex-start; flex-wrap: wrap; }
+.rule-row .cell-text { flex: 1 1 10rem; }
+.cell .profile-btns { display: inline-flex; gap: 0.5rem; }
+.cell .cell-sub.mono { word-break: break-all; }
+#speed-result[data-level="bad"] .cell-label { color: var(--red, #d70015); }
+#speed-result[data-level="tight"] .cell-label { color: var(--orange, #c25e00); }
+.cell input[type="number"]:focus { outline: 0; box-shadow: var(--focus); border-radius: 0.4286rem; color: var(--text); }
+
+/* スイッチ(iOS と同じ寸法・動き) */
+input.switch {
+  appearance: none; -webkit-appearance: none; flex: none; width: 3.6429rem; height: 2.2143rem; border-radius: 1.1071rem; margin: 0;
+  background: var(--fill-2); position: relative; cursor: pointer; transition: background 0.25s var(--spring);
+}
+input.switch::after {
+  content: ""; position: absolute; top: 0.1429rem; left: 0.1429rem; width: 1.9286rem; height: 1.9286rem; border-radius: 50%; background: #fff;
+  box-shadow: var(--shadow-thumb); transition: transform 0.3s var(--spring), width 0.2s var(--spring);
+}
+input.switch:active::after { width: 2.2857rem; }
+input.switch:checked { background: var(--green); }
+input.switch:checked::after { transform: translateX(1.4286rem); }
+input.switch:checked:active::after { transform: translateX(1.0714rem); }
+
+/* ---------- ボタン ---------- */
+.btn {
+  min-height: 3.5714rem; padding: 0 1.4286rem; border: 0; border-radius: var(--r-btn); cursor: pointer;
+  font: 600 1.0714rem/1 var(--font); background: var(--fill); color: var(--text);
+  transition: background 0.18s var(--ease), transform 0.15s var(--spring), opacity 0.15s;
+}
+.btn:hover:not(:disabled) { background: var(--fill-2); }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn.primary:hover:not(:disabled) { background: var(--accent-press); }
+.btn.secondary { color: var(--red); }
+.btn.secondary.armed { background: var(--red); color: var(--on-accent); }
+.btn.small { min-height: 2.8571rem; padding: 0 1rem; font-size: 0.9286rem; border-radius: 0.7857rem; }
+.btn.danger { color: var(--red); }
+.btn.tint { background: var(--accent-tint); color: var(--link); flex: none; }
+.btn.tint:hover:not(:disabled) { background: var(--accent-tint-2); }
+.btn .spin { display: inline-block; width: 1rem; height: 1rem; margin-right: 0.5714rem; vertical-align: -2px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: spin 0.9s linear infinite; }
+.link-btn { display: block; min-height: 2.8rem; margin: 0.4rem 0.8rem 0; padding: 0 0.3rem; border: 0; background: transparent; color: var(--link); font: 400 1rem/1 var(--font); cursor: pointer; text-align: left; border-radius: 0.6rem; }
+.link-btn:hover { text-decoration: underline; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0.1429rem 0; }
+.chip-row .chip { margin: 0; }
+a.chip.link { color: var(--link); text-decoration: none; background: var(--accent-tint); }
+a.chip.link:hover { background: var(--accent-tint-2); }
+.test-chip { align-items: center; }
+.test-chip .btn { flex: none; }
+.error-actions { margin-top: 0.4rem; }
+.error-actions a, .notice a { color: var(--link); }
+.chip { display: inline-block; margin: 0.8571rem 0 0; padding: 0.4286rem 0.9286rem; border-radius: 71.3571rem; background: var(--fill); color: var(--text-2); font: var(--t-sub); }
+
+button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible, pre:focus-visible, a:focus-visible { outline: 0; box-shadow: var(--focus); }
+a.cell:focus-visible, button.cell:focus-visible { box-shadow: inset 0 0 0 0.2143rem rgba(0, 122, 255, 0.45); }
+
+/* ---------- 下部の操作バー(半透明。ホームだけ)---------- */
+.actionbar {
+  position: absolute; z-index: 5; inset: auto 0 0 0; padding: 0.8571rem 0 calc(1.1429rem + env(safe-area-inset-bottom));
+  background: var(--bar); -webkit-backdrop-filter: blur(1.7143rem) saturate(180%); backdrop-filter: blur(1.7143rem) saturate(180%);
+}
+.actionbar::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--sep); }
+.shell:not([data-route="home"]) .actionbar { display: none; }
+.actions { display: flex; gap: 0.7143rem; max-width: 38rem; margin: 0 auto; padding: 0 1.2857rem; }
+.actions .btn { flex: 1; }
+.actions .btn.primary { flex: 1.7; }
+
+/* ---------- 状態(配信中)---------- */
+.status { display: flex; align-items: center; gap: 0.7143rem; margin: 0.3571rem 0.1429rem 1rem; }
+.status h1.large-title { margin: 0; font: var(--t-title); }
+.status .time { margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; font-size: 1.1429rem; }
+.dot { width: 0.8571rem; height: 0.8571rem; border-radius: 50%; background: var(--green); flex: none; position: relative; }
+.dot::after { content: ""; position: absolute; inset: -0.2857rem; border-radius: 50%; border: 2px solid var(--green); opacity: 0; animation: pulse 2.4s var(--ease) infinite; }
+@keyframes pulse { 0% { transform: scale(0.7); opacity: 0.55; } 70%, 100% { transform: scale(1.25); opacity: 0; } }
+.status.warn .dot, .status.warn .dot::after { background: var(--orange); border-color: var(--orange); }
+.nowplaying { margin: -0.4rem 0.2rem 0.9rem; color: var(--text-2); overflow-wrap: anywhere; }
+.lyric-status { margin: -0.6rem 0.2rem 0.9rem; color: var(--text-2); font: var(--t-sub); }
+
+.card { background: var(--surface); border-radius: var(--r-group); box-shadow: var(--shadow-card); padding: 1.1429rem; }
+.card-label { font: var(--t-foot); font-weight: 600; color: var(--text-2); margin: 0 0.2857rem 0.5714rem; }
+.linkbox { display: flex; align-items: center; gap: 0.5714rem; min-height: 3.2857rem; padding: 0 0.4286rem 0 0.8571rem; background: var(--fill); border-radius: var(--r-ctl); }
+.linkbox input { flex: 1; min-width: 0; height: 3.2857rem; border: 0; outline: 0; background: transparent; color: var(--text); font: 400 0.9286rem/1 var(--mono); text-overflow: ellipsis; }
+.linkbox:focus-within { box-shadow: var(--focus); }
+.linkbox .btn.tint { min-width: 5.4286rem; }
+.card-note { margin: 0.7143rem 0.2857rem 0; font: var(--t-sub); color: var(--text-2); }
+/* 続けて並ぶリンクのカードには、間をあける(ないと、影がつながって、1 つの塊に見える) */
+.card + .card { margin-top: 0.8571rem; }
+/* 2 つ目以降のリンク(低遅延・TopazChat)は、主役(いちばん上のリンク)より、控えめに */
+.card.sub { padding: 0.8571rem 1.1429rem; }
+.card.sub .linkbox { min-height: 3rem; }
+.card.sub .linkbox input { height: 3rem; }
+.card.sub .card-note { margin-top: 0.5rem; font: var(--t-foot); }
+.spinner { width: 1.1429rem; height: 1.1429rem; border-radius: 50%; border: 2px solid var(--text-3); border-top-color: transparent; animation: spin 0.9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.linkbox.ready .spinner { display: none; }
+
+.meter { width: 4.5rem; height: 0.4286rem; border-radius: 0.2143rem; background: var(--fill); overflow: hidden; flex: none; }
+.meter i { display: block; height: 100%; width: 0; background: var(--green); border-radius: inherit; transition: width 0.12s linear; }
+.lv-green { background: var(--green); } .lv-yellow { background: var(--yellow); } .lv-red { background: var(--red); }
+
+/* ---------- 配信中: すぐ使う操作(ミュート・映像を隠す)。リンクのすぐ下。状態は、色・アイコン・文言で伝える ---------- */
+.quick-actions { display: flex; gap: 0.7143rem; margin-top: 0.8571rem; }
+.btn.quick { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 0.5714rem; min-height: 3.2857rem; padding: 0.4rem 0.8571rem; line-height: 1.25; background: var(--surface); box-shadow: var(--shadow-card); }
+.quick-actions + .card { margin-top: 0.8571rem; }
+.btn.quick .ico { width: 1.3571rem; height: 1.3571rem; flex: none; }
+.btn.quick.is-muted { background: var(--red); color: var(--on-accent); }
+.btn.quick.is-hidden { background: var(--orange); color: #fff; }
+@media (prefers-color-scheme: dark) { .btn.quick.is-hidden, .btn.quick.is-muted, .btn.secondary.armed { color: #000; } }
+
+/* 映像の状態(順調 / 重い)。色だけに頼らず、文言と、点の形でも伝える */
+.cell.health .hdot { flex: none; width: 0.7143rem; height: 0.7143rem; border-radius: 50%; background: var(--text-3); }
+.cell.health[data-level="ok"] .hdot { background: var(--green); }
+.cell.health[data-level="warn"] .hdot { background: var(--orange); border-radius: 0.1429rem; transform: rotate(45deg); }
+.cell.health[data-level="warn"] .cell-label { color: var(--orange); }
+
+/* ウィンドウ配信のルール: タイトルの絞り込みは、必要な人だけが開く */
+details.rule-adv { flex: 1 1 100%; }
+details.rule-adv summary { cursor: pointer; color: var(--link); font: var(--t-foot); padding: 0.5714rem 0; }
+details.rule-adv summary::marker { color: var(--text-2); }
+details.rule-adv[open] summary { margin-bottom: 0.2rem; }
+
+/* ---------- お知らせ ---------- */
+.notice { display: flex; gap: 0.7143rem; align-items: flex-start; margin: 0.9rem 0 0; padding: 0.8571rem 1rem; border-radius: var(--r-ctl); font: var(--t-sub); }
+.notice::before { font-weight: 700; flex: none; width: 1.2857rem; text-align: center; }
+.notice.warn { background: var(--notice-warn-bg); }
+.notice.warn::before { content: "!"; color: var(--orange); }
+.notice.info { background: var(--accent-tint); }
+.notice.info::before { content: "↑"; color: var(--accent); }
+.notice.error { background: var(--notice-err-bg); }
+.notice.error::before { content: "×"; color: var(--red); }
+.update-banner { align-items: center; }
+.update-banner .btn { flex: none; }
+.notice .msg { flex: 1; }
+.notice .x { border: 0; background: transparent; color: var(--text-2); cursor: pointer; font-size: 1.1429rem; line-height: 1; min-width: 2rem; min-height: 2rem; border-radius: 0.5714rem; }
+.notice .x:hover { background: var(--fill); }
+#live-warnings { margin-bottom: 0.2rem; }
+
+/* ---------- トースト(操作の確認。邪魔にならない、短い表示)---------- */
+.toast {
+  position: absolute; z-index: 8; left: 50%; bottom: calc(var(--bar-h) + 0.5rem); transform: translateX(-50%); max-width: 86%;
+  padding: 0.7143rem 1.2857rem; border-radius: 71.3571rem; font: 500 0.9286rem/1.3 var(--font); color: var(--text); text-align: center;
+  background: color-mix(in srgb, var(--surface) 82%, transparent); -webkit-backdrop-filter: blur(1.7143rem) saturate(180%); backdrop-filter: blur(1.7143rem) saturate(180%);
+  box-shadow: var(--shadow-card), 0 0 0 1px var(--sep); animation: toast-in 0.35s var(--spring) both;
+}
+.shell:not([data-route="home"]) .toast { bottom: 1.4286rem; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 0.8571rem) scale(0.96); } to { opacity: 1; transform: translateX(-50%); } }
+
+/* ---------- 選択肢(画質)---------- */
+.choice { text-align: left; }
+.choice .cell-sub { white-space: normal; }
+.notice-inline { color: var(--orange); }
+
+/* ---------- アプリごとのミキサー(OBS の音声ミキサーに倣う)---------- */
+.mixer-list { margin-top: 0.5714rem; }
+.mix-row { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(5rem, 1.6fr) 3.8rem 2.5rem; gap: 0.2857rem 0.7143rem; align-items: center; padding: 0.5714rem 1.1429rem 0.7143rem; position: relative; }
+.mix-row + .mix-row::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
+.mix-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mix-row.muted .mix-name { color: var(--text-2); text-decoration: line-through; text-decoration-thickness: 1px; }
+.mix-db { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 0.8571rem; }
+.mix-mute { display: grid; place-items: center; width: 2.4286rem; height: 2.4286rem; border: 0; border-radius: 50%; background: var(--fill); color: var(--text); cursor: pointer; transition: background 0.18s var(--ease), transform 0.15s var(--spring); }
+.mix-mute .ico { width: 1.2143rem; height: 1.2143rem; }
+.mix-mute:active { transform: scale(0.92); }
+.mix-mute[aria-pressed="true"] { background: var(--red); color: #fff; }
+.mix-meter { grid-column: 1 / -1; position: relative; height: 0.2857rem; border-radius: 0.1429rem; background: var(--fill); overflow: hidden; }
+.mix-meter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; transition: width 0.1s linear; }
+.mix-meter b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: 0.7; left: 0; }
+/* スライダー(iOS と同じ: 細い溝、白い丸のつまみ)*/
+input[type="range"].mix-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 2rem; background: transparent; margin: 0; cursor: pointer; --p: 66%; }
+input[type="range"].mix-slider::-webkit-slider-runnable-track { height: 0.2857rem; border-radius: 0.1429rem; background: linear-gradient(to right, var(--accent) var(--p), var(--fill-2) var(--p)); }
+input[type="range"].mix-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 1.7143rem; height: 1.7143rem; margin-top: -0.7143rem; border-radius: 50%; background: #fff; box-shadow: var(--shadow-thumb); transition: transform 0.15s var(--spring); }
+input[type="range"].mix-slider:active::-webkit-slider-thumb { transform: scale(1.12); }
+input[type="range"].mix-slider:focus-visible { outline: 0; }
+input[type="range"].mix-slider:focus-visible::-webkit-slider-thumb { box-shadow: var(--shadow-thumb), var(--focus); }
+
+/* ---------- 映らないときの自動診断の結果。色だけに頼らず、記号でも伝える ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.finding { align-items: flex-start; }
+.finding .f-mark { flex: none; width: 1.4286rem; height: 1.4286rem; margin-top: 0.1rem; border-radius: 50%; display: grid; place-items: center; font: 700 0.8571rem/1 var(--font); color: #fff; background: var(--text-3); }
+.finding[data-level="bad"] .f-mark { background: var(--red); }
+.finding[data-level="warn"] .f-mark { background: var(--orange); }
+.finding[data-level="info"] .f-mark { background: var(--accent); font-style: italic; }
+.finding[data-level="ok"] .f-mark { background: var(--green); }
+.finding[data-level="bad"] .cell-label { color: var(--red); }
+.finding .cell-sub.fix { color: var(--text); }
+.finding > .btn { flex: none; align-self: center; text-decoration: none; display: inline-flex; align-items: center; }
+@media (prefers-color-scheme: dark) { .finding .f-mark { color: #000; } }
+@media (forced-colors: active) { .finding .f-mark { border: 1px solid CanvasText; background: Canvas; color: CanvasText; } }
+
+/* ---------- 部品・診断・ヘルプ・ほかのリンク ---------- */
+#comp-list .cell .cell-value { max-width: 70%; }
+.link-item { display: flex; align-items: center; gap: 0.8571rem; padding: 0.7143rem 1.1429rem; position: relative; }
+.link-item + .link-item::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
+.link-item .meta { flex: 1; min-width: 0; }
+.link-item .name { font-weight: 500; }
+.link-item .url { display: block; font: 0.8571rem/1.4 var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps { list-style: none; margin: 0; padding: 0.2857rem 0; position: relative; }
+.steps::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
+.steps li { display: flex; gap: 0.7143rem; padding: 0.5714rem 1.1429rem; font: var(--t-sub); }
+.steps li::before { width: 1.2857rem; flex: none; text-align: center; font-weight: 700; }
+.steps li.ok::before { content: "✓"; color: var(--green); }
+.steps li.ng::before { content: "✕"; color: var(--red); }
+.steps li.skip::before { content: "–"; color: var(--text-3); }
+.steps .t { font-weight: 500; }
+.steps .d { color: var(--text-2); }
+pre#log { margin: 0; padding: 0.8571rem 1.1429rem; max-height: 14rem; overflow: auto; font: 0.8214rem/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-all; position: relative; }
+pre#log::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
+.faq details { position: relative; }
+.faq details + details::before { content: ""; position: absolute; top: 0; left: 1.1429rem; right: 0; height: 1px; background: var(--sep); }
+.faq summary { padding: 0.8571rem 1.1429rem; min-height: 3.2857rem; cursor: pointer; font: var(--t-body); list-style: none; display: flex; align-items: center; gap: 0.5714rem; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: ""; margin-left: auto; width: 0.5rem; height: 0.5rem; border-right: 2px solid var(--text-3); border-bottom: 2px solid var(--text-3); transform: rotate(-45deg); transition: transform 0.25s var(--spring); }
+.faq details[open] summary::after { transform: rotate(45deg); }
+.faq p { margin: 0; padding: 0 1.1429rem 1rem; color: var(--text-2); font: var(--t-sub); }
+fieldset.lockable { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.lockable:disabled { opacity: 0.5; }
+
+/* ---------- 接続切れ ---------- */
+.overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.4); -webkit-backdrop-filter: blur(0.5714rem); backdrop-filter: blur(0.5714rem); padding: 1.7143rem; z-index: 20; }
+.overlay-card { max-width: 24.2857rem; background: var(--surface); border-radius: 1.4286rem; padding: 1.7143rem; text-align: center; box-shadow: var(--shadow-card); }
+.overlay-card h2 { margin: 0 0 0.5714rem; font: var(--t-head); }
+.overlay-card p { margin: 0 0 1rem; color: var(--text-2); }
+
+/* ---------- 動きを減らす / 強制カラー ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  .group, .card, .btn, .segmented, .linkbox { border: 1px solid CanvasText; }
+  input.switch { border: 1px solid CanvasText; }
+  input.switch:checked { background: Highlight; }
+  .segmented button[aria-checked="true"], .choice[aria-checked="true"] { outline: 2px solid Highlight; }
+  .btn[aria-pressed="true"], .btn.secondary.armed { outline: 3px solid Highlight; }
+  .cell.health .hdot { background: CanvasText; forced-color-adjust: none; }
+}
+
+/* 連続した角丸(squircle)に対応したブラウザでは、Apple に近い形にする */
+@supports (corner-shape: squircle) {
+  .group, .card, .btn, .segmented, .segmented button, .linkbox, .notice, .toast { corner-shape: squircle; }
+}
+
+/* ---------- 低いウィンドウ ---------- */
+@media (max-height: 600px) {
+  :root { --nav-h: 2.8571rem; --bar-h: 5.2857rem; }
+  h1.large-title { font-size: 1.8571rem; }
+  .actionbar { padding-top: 0.5714rem; padding-bottom: 0.7143rem; }
+  .btn { min-height: 3rem; }
+  .lead { margin-bottom: 0.9rem; }
+}
+
+/* ---------- 広いウィンドウ: サイドバー + 詳細(macOS の「システム設定」のように)---------- */
+@media (min-width: 860px) {
+  .shell { grid-template-columns: 16rem 1fr; }
+  .sidebar { display: block; height: 100vh; overflow-y: auto; padding: 1.4286rem 0.8571rem; background: var(--bg-side); border-right: 1px solid var(--sep); }
+  .side-title { font: var(--t-head); padding: 0.2857rem 0.7143rem 1.1429rem; }
+  .side-head { font: 600 0.7857rem/1.2 var(--font); letter-spacing: 0.06em; color: var(--text-2); padding: 1.2rem 0.7143rem 0.3rem; }
+  .side-item { display: flex; align-items: center; gap: 0.7143rem; min-height: 2.5714rem; padding: 0 0.7143rem; border-radius: 0.7143rem; color: var(--text); text-decoration: none; font: var(--t-body); transition: background 0.15s var(--ease); }
+  .side-item .ico { width: 1.2857rem; height: 1.2857rem; color: var(--accent); }
+  .side-item:hover { background: var(--fill); }
+  .side-item.active { background: var(--accent-tint-2); font-weight: 600; }
+  #nav-back, #nav-settings { display: none; }
+  .navbar { grid-template-columns: 1fr; }
+  .nav-title { grid-column: 1; }
+  .page { max-width: 40rem; padding-left: 2rem; padding-right: 2rem; }
+  .actions { padding: 0 2rem; max-width: 40rem; }
+}
+
+/* 狭い幅: ミキサーは、名前を上の段にして、スライダーに十分な幅を渡す */
+@media (max-width: 480px) {
+  .hk-row { flex-wrap: wrap; }
+  .hk-row .cell-text { flex: 1 1 100%; }
+  .cell input.hk-input[type="text"] { flex: 1 1 auto; max-width: none; }
+  .fx-row { grid-template-columns: 1fr 3.4rem; }
+  .fx-row input.mix-slider { grid-column: 1 / -1; grid-row: 2; }
+  .fx-row .fx-val { grid-column: 2; grid-row: 1; }
+  #profile-list .cell { flex-wrap: wrap; }
+  #profile-list .cell .cell-text { flex: 1 1 8rem; }
+}
+@media (max-width: 440px) {
+  .mix-row { grid-template-columns: 1fr 3.6rem 2.5rem; }
+  .mix-name { grid-column: 1 / -1; }
+  input[type="range"].mix-slider { grid-column: 1; }
+  .cell-value { max-width: 55%; }
+}
+
+/* リンクの作り直し(2 回押す) */
+.rotate-btn { margin-top: 10px; }
+.rotate-btn.armed { background: var(--red); color: var(--on-accent); }
+
+/* スマホカメラ(QR コード接続) */
+.phonecam-box { align-items: center; gap: 1rem; flex-wrap: wrap; padding-top: 0.85rem; padding-bottom: 0.85rem; }
+.phonecam-qr { width: 168px; height: 168px; border-radius: 0.5rem; background: #ffffff; padding: 6px; box-sizing: border-box; flex: 0 0 auto; image-rendering: pixelated; }
+.phonecam-meta { display: flex; flex-direction: column; gap: 0.4rem; flex: 1 1 12rem; min-width: 0; }
+.phonecam-btns { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.25rem; }
