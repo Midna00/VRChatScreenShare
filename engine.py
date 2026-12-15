@@ -160,7 +160,8 @@ PUBLISH_USER = "pub"             # 配信(publish)用のユーザー名。パス
 PRESETS: dict[str, dict[str, Any]] = {
     # おすすめ: ほとんどのワールド・回線で無難。低遅延寄り。
     # 画質は「1 フレームあたりのビットレート」で決まる(fps を 2 倍にすると、同じ画質には約 2 倍が必要)。
-    "recommended": {"height": 1080, "fps": 30, "bitrate_kbps": 6000, "segment": 0.5, "profile": "high"},
+    # 区間はどれも 1.0 秒: 0.5 秒は Cloudflare への問い合わせが倍になり、Windows の再生機能で映らないこともあった(docs/12)。
+    "recommended": {"height": 1080, "fps": 30, "bitrate_kbps": 6000, "segment": 1.0, "profile": "high"},
     # 互換性・安定性優先: Quest やモバイル、遅い回線、古い PC 向け。
     "compat": {"height": 720, "fps": 30, "bitrate_kbps": 3000, "segment": 1.0, "profile": "main"},
     # 高画質: 上り回線に余裕があるとき。Cloudflare 経由の 1080p 60fps で低遅延と安定性を両立する区間 1.0 秒。
@@ -255,7 +256,7 @@ class Settings:
     height: int = 1080           # 出力の高さ上限。0 = 元サイズ  (custom のとき有効)
     fps: int = 30                # (custom のとき有効)
     bitrate_kbps: int = 4000     # (custom のとき有効)
-    segment: float = 0.5         # HLS のセグメント秒数(custom のとき有効)
+    segment: float = 1.0         # HLS のセグメント秒数(画面では選ばせない。effective() で 1.0 に固定する)
     profile: str = "high"        # H.264 プロファイル(custom のとき有効)
     audio_device: str = AUTO_AUDIO  # "" = 音声なし / AUTO_AUDIO / "loopback:名前" / DirectShow 名
     encoder: str = "auto"        # auto | h264_nvenc | h264_amf | h264_qsv | libx264 | h264_mf
@@ -396,7 +397,7 @@ class Settings:
         if self.source == "music":
             return replace(self, **MUSIC_VIDEO)
         p = PRESETS.get(self.preset)
-        return replace(self, **p) if p else self
+        return replace(self, **p) if p else replace(self, segment=1.0)   # カスタムでも区間は固定(古い設定の 0.5・2.0 を引き継がない)
 
 
 @dataclass
@@ -1628,7 +1629,9 @@ class WindowCapture:
         self._idle = idle_frame if (idle_frame and len(idle_frame) == self.frame_bytes) else black_frame(self.w, self.h)
         self._latest = self._idle                         # 最初は、待機の画像(なければ、黒)
         self._latest_raw: Optional[bytes] = None          # PiP 合成前の最新フレーム(静止画面でも PiP だけ更新するため)
-        self._q: deque[bytes] = deque(maxlen=2)           # 60fps 取り込みと送出の位相ずれによるフレーム重複/飛ばしを防ぐ極小 FIFO
+        # 取り込みと送出の揺れを吸収する FIFO。GPU 100% の 1080p60 実測(15 秒): 2 枚 = 重複 55・飛ばし 57 回(かくかく)、
+        # 4 枚 = 0・1 回。遅れは 60fps で最大 0.05 秒増えるだけ。
+        self._q: deque[bytes] = deque(maxlen=4)
         self.proc: Optional[subprocess.Popen] = None
         self._pip_proc: Optional[subprocess.Popen] = None # PiP 専用の独立取り込み(主画面の 60fps を絶対に止めない)
         self._pip_gen = 0

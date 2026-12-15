@@ -1399,7 +1399,7 @@ function renderAdvanced(phase) {
     $('#bpp-note').textContent = `画質の目安: ${q.label}(1 フレームあたり約 ${q.perFrame} kbit)。フレームレートを上げるときは、ビットレートも上げてください。`;
     const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = String(v); };
     set('#set-height', settings.height); set('#set-fps', settings.fps); set('#set-bitrate', settings.bitrate_kbps);
-    set('#set-segment', settings.segment); set('#set-profile', settings.profile);
+    set('#set-profile', settings.profile);
   }
 
   const mons = devices ? devices.monitors : [];
@@ -2060,7 +2060,6 @@ $('#set-bitrate').addEventListener('change', e => {
   const v = Math.max(500, Math.min(30000, parseInt(e.target.value, 10) || 4000));
   settings.bitrate_kbps = v; e.target.value = v; scheduleSave();
 });
-$('#set-segment').addEventListener('change', e => { settings.segment = +e.target.value; scheduleSave(); });
 $('#set-profile').addEventListener('change', e => { settings.profile = e.target.value; scheduleSave(); });
 
 $('#btn-primary').addEventListener('click', async () => {

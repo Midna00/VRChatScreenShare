@@ -141,8 +141,8 @@ class FfmpegArgsTests(unittest.TestCase):
 
     def test_keyframe_interval_matches_segment(self):
         a = self.args(source="test", audio_device="", preset="recommended")
-        self.assertEqual(a[a.index("-g") + 1], "15")             # 30fps × 0.5s
-        self.assertIn("expr:gte(t,n_forced*0.5)", a)
+        self.assertEqual(a[a.index("-g") + 1], "30")             # 30fps × 1.0s(v1.5.1 から、どのプリセットも区間 1.0 秒)
+        self.assertIn("expr:gte(t,n_forced*1.0)", a)
         b = self.args(source="test", audio_device="", preset="compat")
         self.assertEqual(b[b.index("-g") + 1], "30")             # 30fps × 1.0s
 

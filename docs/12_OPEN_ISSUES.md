@@ -2,6 +2,8 @@
 
 ## 12.1 【最優先】VRChat の AVPro で、1080p の設定(おすすめ・高画質)が、映らない
 
+> v1.5.1: `recommended` の区間を 1.0 秒にした(どのプリセットも 1.0 秒。カスタムでも選べない)。下の H2(区間 0.5 秒)は、起きなくなった。
+
 ### 症状(2026-11-29、利用者の VRChat。ワールドのプレイヤー: VizVid / YamaStream / VillaHD)
 - プリセット **`recommended`**(1080p・30fps・6000kbps・High・区間 0.5 秒)では、**Cloudflare の HLS も、Pinggy の RTSP も、映らない**。プレイヤーは「映像待機 / 0×0」。
 - プリセット **`compat`**(720p・30fps・3000kbps・Main・区間 1.0 秒)にすると、**全部映った**(Cloudflare の HLS・Pinggy の RTSP・TopazChat)。

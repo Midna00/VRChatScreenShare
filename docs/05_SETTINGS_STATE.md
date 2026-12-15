@@ -12,7 +12,8 @@ YouTube HD リンク機能のデータは `%LOCALAPPDATA%\VRChatScreenShare\yout
 | `source` | str | `monitor` / `window` / `music` / `test` |
 | `monitor_index` / `window_hwnd` / `window_title` | | 映す画面 / ウィンドウ(保存した、最後の選択) |
 | `preset` | `recommended` | **画質のプリセット**(下表)。`custom` のときだけ、次の 4 項目が効く |
-| `height` / `fps` / `bitrate_kbps` / `segment` / `profile` | | `custom` の値。**プリセットを選ぶと、無視される**(`effective()`) |
+| `height` / `fps` / `bitrate_kbps` / `profile` | | `custom` の値。**プリセットを選ぶと、無視される**(`effective()`) |
+| `segment` | 1.0 | HLS の区間の秒数。画面では選べず、`effective()` で、どのプリセットでも 1.0 秒に固定(0.5 秒は Cloudflare への問い合わせが倍になり、映らないこともあった) |
 | `encoder` | `auto` | `auto` / `h264_nvenc` / `h264_amf` / `h264_qsv` / `libx264`(同梱の ffmpeg には、libx264 が無い) |
 | `audio_device` / `mix` / `audio_delay_ms` / `audio_level` / `audio_compress` | | 音。`audio_level` は、自動音量(dynaudnorm) |
 | `low_latency` | True | 再生リストの先頭の区間を削る(遅れを、約 0.5 秒縮める) |
