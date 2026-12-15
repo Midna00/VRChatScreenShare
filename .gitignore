@@ -15,3 +15,6 @@ CODE_REVIEW_RECHECK.md
 docs/HANDOFF_*.md
 docs/REVIEW_*.md
 docs/handoff/
+
+# 内部文書用の非公開リポジトリ（Midna00/VRChatScreenShare-internal）
+.git-internal/
