@@ -40,6 +40,7 @@ VERSION = "1.6.0"
 APP_TITLE = "VRChat 画面配信"
 CREATE_NO_WINDOW = 0x08000000
 MAX_BODY = 64 * 1024
+DRAIN_MAX = 1024 * 1024                 # 断るときに、読み捨てる本文の上限
 log = logging.getLogger("vrcshare.server")
 
 STATIC_FILES = {
@@ -237,11 +238,17 @@ class AppServer:
     def _send(self, h: BaseHTTPRequestHandler, code: int, body: bytes, ctype: str, extra: Optional[dict] = None) -> None:
         try:
             if code >= 400 and code != 413 and getattr(h, "command", "") == "POST":
-                # Windows Winsock で小さな未読 POST 本文を残したまま閉じると TCP RST(WinError 10053) が起きるため 4 KB 以下のみ読み捨てる
+                # Windows Winsock で未読の POST 本文を残したまま閉じると TCP RST(WinError 10053/10054) が起き、相手は返事を読めない。
+                # 大きすぎる本文(MAX_BODY 超え)も、1 MB までは読み捨てる(それ以上は、読まずに閉じる)
                 try:
                     clen = int(h.headers.get("Content-Length") or "0")
-                    if 0 < clen <= 4096 and not getattr(h, "_vrc_body_read", False):
-                        h.rfile.read(clen)
+                    if 0 < clen <= DRAIN_MAX and not getattr(h, "_vrc_body_read", False):
+                        left = clen
+                        while left > 0:
+                            got = h.rfile.read(min(left, 65536))
+                            if not got:
+                                break
+                            left -= len(got)
                         setattr(h, "_vrc_body_read", True)
                 except (ValueError, OSError):
                     pass
