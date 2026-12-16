@@ -71,12 +71,11 @@ function scheduleSave() {
   }, 250);
 }
 
-/** 低遅延(Pinggy)・TopazChat の設定は画面から隠し、Cloudflare 経路のみに絞る。画質は選択可能(既定は高画質 1080p 60fps)。 */
+/** 低遅延(Pinggy)の設定は画面から隠し、オフに戻す。TopazChat は、画面で選べる。画質は選択可能(既定は高画質 1080p 60fps)。 */
 function forceSimpleSettings() {
   if (!settings || !state || state.phase !== 'idle') return;
   let changed = false;
   if (settings.rtsp_tunnel) { settings.rtsp_tunnel = false; changed = true; }
-  if (settings.topaz) { settings.topaz = false; changed = true; }
   if (changed) scheduleSave();
 }
 

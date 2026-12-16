@@ -124,14 +124,12 @@ class ArgsTests(unittest.TestCase):
 
 
 class StreamerTopazTests(unittest.TestCase):
-    def test_empty_key_fails_clearly_without_starting(self):
+    def test_empty_key_gets_a_one_off_key_for_this_stream(self):
         s = live(key="")
-        started = []
-        s._popen = lambda *a, **k: started.append(1)
-        s._start_topaz()
-        self.assertEqual(s.topaz_state, "failed")
-        self.assertEqual(started, [])
-        self.assertIn("配信キー", s.warnings["topaz"])
+        key = s._topaz_key()
+        self.assertRegex(key, r"^vrcss[0-9a-f]{16}$")
+        self.assertEqual(s._topaz_key(), key)                       # 同じ配信の間は、同じキー(リンクが変わらない)
+        self.assertEqual(topaz.clean_key(key), key)
 
     def test_starts_one_process_with_the_scrubbed_log(self):
         s = live(key="SecretKey123")

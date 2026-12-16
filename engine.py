@@ -6743,7 +6743,11 @@ class Streamer:
     # -- TopazChat(VRChat 向けの低遅延サービス。720p まで) --
     def _topaz_key(self) -> str:
         key = topaz.clean_key(self.settings.topaz_key) if self.settings else ""
-        return key or (self._topaz_auto_key if self._topaz_auto else "")
+        if key:
+            return key
+        if not self._topaz_auto_key:                                # キーが空なら、この配信だけの、推測されにくいキー
+            self._topaz_auto_key = "vrcss" + secrets.token_hex(8)
+        return self._topaz_auto_key
 
     def _topaz_fallback_tick(self, s: "Settings") -> None:
         """外部公開(Cloudflare)のリンクが、TOPAZ_FALLBACK_SEC 秒、出ないままなら、代わりに TopazChat で配信する。
@@ -6761,8 +6765,6 @@ class Streamer:
         if now - self._tunnel_down_since < TOPAZ_FALLBACK_SEC:
             return
         self._topaz_auto = True
-        if not topaz.clean_key(s.topaz_key):
-            self._topaz_auto_key = "vrcss" + secrets.token_hex(8)       # 推測されにくい、この配信だけのキー
         self._log("外部公開のリンクが出ないため、代わりに TopazChat で配信します")
         self.warnings["topaz"] = "外部公開のリンクが出ないため、代わりに TopazChat のリンク(720p)を用意しています…"
         self._start_topaz()
