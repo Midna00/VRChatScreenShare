@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import struct
 import subprocess
@@ -1652,6 +1653,41 @@ class TunnelPublishTests(unittest.TestCase):
         s = self.make()
         self.assertFalse(s._probe_public("http://127.0.0.1:9/live/index.m3u8"))
 
+    def _doh(self, status):
+        import io, json as _json
+        body = _json.dumps({"Status": status, "Answer": [{"type": 1, "data": "104.16.230.132"}] if status == 0 else []}).encode()
+        return lambda req, timeout=0: io.BytesIO(body)
+
+    def test_doh_tells_a_name_cloudflare_never_made(self):
+        s = self.make()
+        with mock.patch.object(engine.urllib.request, "urlopen", self._doh(3)), mock.patch.object(engine.time, "sleep"):
+            self.assertIs(s._wait_doh_ready(self.PUBLIC, s._gen, None, max_wait=0.05), False)
+        with mock.patch.object(engine.urllib.request, "urlopen", self._doh(0)), mock.patch.object(engine.time, "sleep"):
+            self.assertIs(s._wait_doh_ready(self.PUBLIC, s._gen, None, max_wait=1), True)
+        self.assertIsNone(s._wait_doh_ready("https://example.com/x", s._gen, None))
+
+    def test_a_missing_name_is_remade_at_once_then_reported_and_retried_later(self):
+        # 実機(2026-12): リンクの名前が、Cloudflare の権威 DNS に何分も載らなかった。80 秒待たずに作り直し、最後は理由を出して、5 分ごとに試す
+        s = self.make()
+        s._wait_doh_ready = lambda *a, **k: False
+        probes, restarts = [], []
+        s._probe_public = lambda url: probes.append(url) or True
+        s._restart_tunnel = lambda *a, **k: restarts.append(1)
+        s._publish_tunnel(self.PUBLIC, s._gen, interval=0.01, timeout=5, grace=0, dns_prewait=True)
+        self.assertEqual((probes, restarts), ([], [1]))          # 確かめに行かず、すぐ作り直す
+        s._tunnel_restarts = 2
+        t0 = time.time()
+        s._publish_tunnel(self.PUBLIC, s._gen, interval=0.01, timeout=5, grace=0, dns_prewait=True)
+        self.assertEqual((s.tunnel_state, s.tunnel_fail_kind), ("failed", "cf_name"))
+        self.assertIn("Cloudflare 側", s.warnings["tunnel"])
+        self.assertGreaterEqual(s._tunnel_slow_retry_at, t0 + engine.TUNNEL_SLOW_RETRY_SEC - 1)
+
+    def test_the_reconnect_note_says_why_when_the_name_is_missing(self):
+        s = self.make()
+        s._last_probe_err = engine.CF_NAME_MISSING
+        with mock.patch.object(engine.threading, "Thread"):
+            s._restart_tunnel()
+        self.assertIn("名前ができない", s.warnings["tunnel"])
 
 
 if __name__ == "__main__":

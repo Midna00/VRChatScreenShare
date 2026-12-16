@@ -142,6 +142,7 @@ BLACKOUT_PRESETS = [
 LEVELER = "dynaudnorm=f=60:g=3:p=0.8:m=15:s=5:t=0.003"      # t: ピークが -50 dB より小さい部分(雑音・無音)は、持ち上げない(実測: -40 dB だと、小さい区間まで、持ち上がらなくなる)
 TUNNEL_TIMEOUT_SEC = 80
 MAX_TUNNEL_RESTARTS = 8
+CF_NAME_MISSING = "Cloudflare の DNS に、リンクの名前が載りません"   # 一時公開の名前が、Cloudflare 側で作られない(この PC の問題ではない)
 TUNNEL_SLOW_RETRY_SEC = 300      # M17: 再接続の上限に達したあとも、この間隔で、ゆっくり試し続ける(夜間の無人配信でも回復する)
 LYRIC_STYLES = ("standard", "large", "karaoke", "side")
 MUSIC_SOURCES = ("auto", "any", "spotify")   # auto: 音楽アプリだけ / any: ブラウザなども(明示的に選んだときだけ) / spotify
@@ -3795,6 +3796,9 @@ def classify_tunnel_failure(lines: list[str], probe_err: str = "") -> tuple[str,
     """S9: 外部公開(cloudflared)の失敗を、原因の種類に分けて、利用者が次にできることを返す。(種類, 文)"""
     text = ("\n".join(lines[-20:]) + "\n" + (probe_err or "")).lower()
     lan = "この PC と同じ LAN では引き続き視聴できます。"
+    if CF_NAME_MISSING.lower() in text:
+        return "cf_name", ("Cloudflare 側で、外部公開のリンクの名前が作られません(Cloudflare の一時公開の不具合で、"
+                           "この PC やネットワークの問題ではありません)。時間をおいて、自動で作り直します。" + lan)
     if "429" in text or "too many requests" in text or "rate limit" in text:
         return "rate_limited", ("Cloudflare の一時的な利用制限(429)で、外部公開のリンクを作れません。"
                                 "数分から 1 時間ほどおいて、自動の再接続を待つか、配信を始め直してください。" + lan)
@@ -6274,29 +6278,33 @@ class Streamer:
         except Exception:  # noqa: BLE001
             pass
 
-    def _wait_doh_ready(self, url: str, gen: int, seq: Optional[int], max_wait: float = 28.0) -> None:
+    def _wait_doh_ready(self, url: str, gen: int, seq: Optional[int], max_wait: float = 28.0) -> Optional[bool]:
         """trycloudflare.com の新規ホスト名が Cloudflare 権威 DNS(1.1.1.1 DoH) に反映されるまで待つ。
         反映前に OS/ルーターの DNS へ問い合わせると NXDOMAIN が 60 秒間ネガティブキャッシュされて
-        外部公開の確認が失敗する現象を防ぐ。"""
+        外部公開の確認が失敗する現象を防ぐ。
+        戻り値: True = 名前が見えた、False = 待つ間ずっと「名前がない」(Cloudflare 側で作られていない)、None = 分からない。"""
         host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
         if not host or not host.endswith(".trycloudflare.com"):
-            return
+            return None
+        missing = False
         deadline = time.monotonic() + max_wait
         doh_url = f"https://1.1.1.1/dns-query?name={urllib.parse.quote(host)}&type=A"
         while time.monotonic() < deadline:
             if self._gen != gen or self.phase not in ("starting", "live") or (seq is not None and seq != self._tunnel_seq):
-                return
+                return None
             try:
                 req = urllib.request.Request(doh_url, headers={"Accept": "application/dns-json", "User-Agent": "VRChatScreenShare/1.0"})
                 with urllib.request.urlopen(req, timeout=3) as r:  # noqa: S310 (Cloudflare DoH 固定 IP)
                     data = json.loads(r.read(8192).decode("utf-8", "replace"))
                 if data.get("Status") == 0 and data.get("Answer"):
                     time.sleep(0.5)
-                    return
+                    return True
+                missing = missing or data.get("Status") == 3
             except Exception:  # noqa: BLE001
                 time.sleep(3.0)
-                return
+                return None
             time.sleep(0.8)
+        return False if missing else None
 
     def _probe_public(self, url: str) -> bool:
         """外部から見たときと同じ経路(インターネット経由)で、プレイリストを取得できるか。"""
@@ -6320,9 +6328,11 @@ class Streamer:
                         grace: float = 1.5, seq: Optional[int] = None, dns_prewait: bool = False) -> None:
         """リンクが外部から取得できるようになるまで待ち、取得できたら公開する(画面に出し、コピーできるようにする)。"""
         self._last_probe_err = ""
-        if dns_prewait:
-            self._wait_doh_ready(url, gen, seq)
         end = time.time() + timeout
+        if dns_prewait and self._wait_doh_ready(url, gen, seq) is False:
+            # 実機(2026-12): 名前が、Cloudflare の権威 DNS に何分も載らないことがある。待っても無駄なので、すぐ作り直す
+            self._last_probe_err = CF_NAME_MISSING
+            end = 0.0
         while time.time() < end:
             if self._gen != gen or self.phase not in ("starting", "live") or (seq is not None and seq != self._tunnel_seq):
                 return
@@ -6355,8 +6365,9 @@ class Streamer:
                 self._restart_tunnel()
                 return
             self.tunnel_state = "failed"
-            self.tunnel_fail_kind, self.warnings["tunnel"] = classify_tunnel_failure(
-                list(self._cf_errors), getattr(self, "_last_probe_err", ""))
+            self.tunnel_fail_kind, why = classify_tunnel_failure(list(self._cf_errors), getattr(self, "_last_probe_err", ""))
+            self.warnings["tunnel"] = why + " 5 分ごとに、自動で再接続を試し続けます。"
+            self._tunnel_slow_retry_at = time.time() + TUNNEL_SLOW_RETRY_SEC   # これが無いと、二度と試さなかった
             self._emit_tunnel_event("failed")
 
     # -- ホットキー・画面のボタンからの操作(mute / hide / replay) --
@@ -7263,7 +7274,8 @@ class Streamer:
                 elif (self.tunnel_state == "connecting" and time.time() - self._tunnel_started > TUNNEL_TIMEOUT_SEC
                       and not getattr(self, "_tunnel_restarting", False)):
                     # M17: 「接続中」のまま固まったら、失敗として止めず、つなぎ直す(回数の上限のあとは、5 分ごと)
-                    self._log("外部公開の接続が終わらないため、つなぎ直します")
+                    err = getattr(self, "_last_probe_err", "")
+                    self._log("外部公開の接続が終わらないため、つなぎ直します" + (f" ({err})" if err else ""))
                     self._restart_tunnel(async_wait=True)
                 elif (self.tunnel_state == "failed" and time.time() >= getattr(self, "_tunnel_slow_retry_at", float("inf"))
                       and not getattr(self, "_tunnel_restarting", False)):
@@ -7836,7 +7848,8 @@ class Streamer:
             self._tunnel_restarting = False
             return
         self._tunnel_restarts += 1
-        self.warnings["tunnel"] = "外部公開が切れたため、再接続しています…"
+        self.warnings["tunnel"] = ("Cloudflare 側でリンクの名前ができないため、新しいリンクで作り直しています…"
+                                   if getattr(self, "_last_probe_err", "") == CF_NAME_MISSING else "外部公開が切れたため、再接続しています…")
         self._emit_tunnel_event("reconnecting")
         self._log(f"外部公開を再接続します({self._tunnel_restarts}/{MAX_TUNNEL_RESTARTS})")
         # M17: 間隔を倍々に広げる(2, 4, 8, 16, 30 秒…)。短い間隔で叩き続けると、相手の制限を悪化させる

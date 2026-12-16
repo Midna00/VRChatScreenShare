@@ -529,7 +529,9 @@ function renderLive() {
     box.classList.remove('ready');
     input.value = '';
     input.placeholder = 'リンクを準備しています…';
-    note.textContent = 'インターネットから見られるか確かめています(10〜20 秒)。リンクが出てから貼ってください。';
+    note.textContent = (st.warnings || {}).tunnel
+      ? `リンクができるのを待っています。${st.warnings.tunnel}`
+      : 'インターネットから見られるか確かめています(10〜20 秒)。リンクが出てから貼ってください。';
   } else {
     box.classList.add('ready');
     if (document.activeElement !== input) input.value = link.url || '';
