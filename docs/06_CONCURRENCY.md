@@ -18,6 +18,7 @@
 | `HlsProxy._phone_lock` | Lock | スマホカメラの受け取り |
 | `QuietHTTPServer` の接続数のロック | Lock | 同時接続の数(全体・相手ごと)。数えるだけ |
 | `AppServer._diag_lock` / `_speed_lock` / `_hk_lock` | Lock | 診断の世代 / 回線テストと開始の排他 / ホットキー |
+| `_ProccapWatch._cv` | Condition | 起動したままの proccap の、最新の一覧・プロセス。**いちばん内側**(中で、ほかのロックを取らない) |
 
 ## 順序の約束(デッドロックを避ける)
 1. **外側 → 内側**: `_follow_lock` → `_hide_lock` → `_lock`(短く)→ `WindowCapture._ctl`。逆順で、取らない。

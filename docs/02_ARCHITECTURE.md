@@ -19,7 +19,7 @@ VRChatScreenShare.exe (main.py, PyInstaller)           ← 1 つの Python プ�
 
 ## データの流れ(ウィンドウ配信)
 ```
- ウィンドウ ──gfxcapture──▶ WindowCapture の ffmpeg(scale/pad で、枠に収める)
+ ウィンドウ ──gfxcapture──▶ WindowCapture の ffmpeg(GPU で縮めて、pad で、枠に収める)
                                │ rawvideo yuv420p(固定サイズの枠)
                                ▼
                          WindowCapture._serve(定フレームレートで、最新のフレームを送る)
@@ -31,7 +31,7 @@ VRChatScreenShare.exe (main.py, PyInstaller)           ← 1 つの Python プ�
 ```
 **枠(canvas)は、配信の間、固定**。ウィンドウが変わっても、本体の ffmpeg は、再起動しない。取り込み側(子の ffmpeg)だけを、作り直す(`retarget`・`retarget_monitor`・`set_pip`)。見えるウィンドウが無い間は、`show_idle`(待機の画像)。
 
-`画面` を直接映す場合(切り替えなし)は、本体の ffmpeg が `ddagrab` で、直接取り込む。「配信中に、ウィンドウにも切り替える」(`live_switch`)をオンにすると、画面も、WindowCapture の経路(`monitor` モード)になる。
+`画面` を直接映す場合(切り替えなし)は、本体の ffmpeg が `ddagrab` で、直接取り込む。「配信中に、ウィンドウにも切り替える」(`live_switch`。既定でオン)をオンにすると、画面も、WindowCapture の経路(`monitor` モード)になる。この経路で画面を縮めるときは、Windows 11 なら、`gfxcapture`(`hmonitor`)で GPU で縮める(縮めないとき・Windows 10 などは `ddagrab` で、CPU で縮める)。
 
 ## 状態機械(`Streamer.phase`)
 `idle → starting → live → stopping → idle`。`starting` の間に、`stop` が来たら、`Cancelled` で巻き戻す。`_gen`(世代番号)で、古いスレッドの書き込みを捨てる。

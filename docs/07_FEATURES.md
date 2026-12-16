@@ -7,6 +7,7 @@
 - **仕組み**: `Follower` が、0.7 秒ごとの、ウィンドウの一覧から、ルール(`window_rules`。exe・タイトル・クラスの一致。先に書いたものが優先)で、映すウィンドウを決める。`("keep" | "switch" | "idle", window)` を返す純粋な判断。`Streamer` が、`WindowCapture.retarget` で、取り替える。
 - **決めたこと**: 切り替えは、すぐに、しない(`SWITCH_SEC`。ちらつき防止)。見えなくなってから `IDLE_SEC` で、待機の画像。最小化・小さすぎる窓(16px 未満)は、取り込めない。同じウィンドウの取り込みが、続けて止まる(`_follow_restart`)なら、そのウィンドウは、取り込めないとみなす。
 - **枠は固定**: 最初のウィンドウの大きさで決めた枠(`canvas`)に、`scale + pad` で収める(縦横比を保つ)。
+- **縮小は GPU で**: ウィンドウは、`gfxcapture` の `width`・`height`・`scale_mode=bicubic` で、枠に収める大きさまで GPU で縮める(`WindowCapture._gfx_graph`・`gpu_fit_size`)。半分より小さくする分は、CPU(`scale`)で仕上げる(GPU の bicubic は、それ以上縮めると、細かい文字がちらつく)。1 枚も出さずに止まったら、その取り込みの間は、元の方式(取り込んだ大きさのまま、CPU で縮める)に戻す(`_gpu_scale_failed`)。画面も、縮めるときは、`gfxcapture` の `hmonitor`(画面の識別子)で取り込み、同じように GPU で縮める(`WindowCapture._screen_hmonitor`)。識別子は、`monitor_handle` が DXGI で、`ddagrab` と同じ GPU・同じ番号の出力から読み、大きさが `ddagrab` で測ったものと同じときだけ使う(2 つ目の GPU にも画面があるときは、プロセスごとに GPU の順が違うことがあるので、使わない)。次のときは、元の方式(`ddagrab` で取り込み、CPU で縮める)のまま: 縮めないとき、Windows 10(画面全体に黄色い枠が出て、消せない)、テストなどで `screen_lookup` がないとき。始まらない・5 秒たっても最初のフレームが来ないときも、元の方式に戻す(`_poke`・`_gpu_scale_failed`)。`ddagrab` のまま GPU で縮める道は、ない(同梱の ffmpeg では、`scale_d3d11` が出力を作れず(0x80070057)、Vulkan・OpenCL へも渡せない。実測)。画面を直接映す経路(`live_switch` がオフ)は、`ddagrab` のまま(`gfxcapture` は、画面が止まるとフレームを出さず、本体の ffmpeg が止まるため)。実機の確認は `tests/gpu_scale_check.py`(ウィンドウと画面)。実測(RTX 4070 SUPER・2560×1440・60fps。取り込みの ffmpeg の CPU、利用者 + システム、元と GPU を交互に 3 回ずつの真ん中): 画面 8.1 → 4.2 ms/枚(コアの 47% → 24%)、ウィンドウ(2400×1300)11.7 → 5.6 ms/枚(66% → 32%)。PC の使い方で、1 回ごとの数は大きく揺れる。画質: 色の帯の明るさは同じ(差 0.05 未満)、画面の映像の差は SSIM 0.996。GPU の bicubic は少しやわらかく、ウィンドウの細い文字は、やや薄くなる(SSIM 0.91。差の多くは、1 ピクセルの縞の模様のずれ)。
 - **止まった画面**: `gfxcapture` は、中身が変わらないと、フレームを出さない。`_poke`(RedrawWindow)→ 1.2 秒後に `_first_picture`(PrintWindow で 1 枚)。守られているゲーム(`ANTICHEAT_PROTECTED`)には、どちらも送らない。
 - **試験**: `tests/test_follow.py`、実機 `tests/follow_real.py` の `single` `nofollow` `follow_basic` `priority` `no_window` `idle_image` `resize` `minimize`(全 73 項目)。
 
@@ -61,6 +62,7 @@
 - 配信の見張り(`_watch_loop`)で、映している窓と重ねている窓のプログラム名を、窓ごとに 1 回調べる。Chrome・Edge・Brave なら、裏で `BrowserPolicy.ensure` を呼ぶ(Windows の確認を待つ間も、配信は止めない)。
 - 断られたら、その配信の間は、もう聞かない(次の配信で、もう一度聞く)。設定 `browser_keep_drawing`(`POST /api/browser-draw`。配信中も変えられる)でやめられる。
 - 閉じるときに `main.restore_browser_policy` で戻す(更新のための終了では、戻さない)。起動のときに `tidy` で、戻し終えた控えを片付ける。
+- 閉じた直後に起動し直すと、古い方の「元に戻す」確認に、あとから「はい」が押されることがある。古い方は、戻した鍵の分だけ控えから消す(新しい方が足した分は、残す)。新しい方は、配信の見張りで 15 秒ごとに、入れたブラウザの設定が残っているかを読み(`BrowserPolicy.applied`)、戻っていたら、ブラウザごとに 1 度だけ入れ直す(`Streamer._recheck_browser_policy`)。
 - 試験: `tests/test_browserpolicy.py`(仮のレジストリ)。実機の確認(確認の画面・ブラウザが実際に描き続けるか)は、手で行う。
 
 ## 7.11 そのほか(既存)

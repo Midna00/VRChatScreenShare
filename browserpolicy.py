@@ -235,6 +235,11 @@ class BrowserPolicy:
     def _root(self, sid: str) -> str:
         return f"HKU\\{sid}"
 
+    def applied(self, exe: str) -> bool:
+        """そのブラウザに、いま設定が入っているか(レジストリを読むだけ。確認は出さない)。"""
+        key = BROWSERS.get(exe.lower())
+        return key is not None and is_applied({key: {}}, self._read)
+
     def ensure(self, exe: str) -> str:
         """そのブラウザに、設定を入れる。Windows の確認の答えを待つ(長く止まる)。
         "applied" | "already" | "declined" | "failed" | "busy" | "skip"(ブラウザではない)。"""
@@ -301,8 +306,11 @@ class BrowserPolicy:
             with self._lock:
                 self._busy = False
                 done = is_restored(data["keys"], self._read)
-                if done:
-                    self._forget()
+                if done:                                 # 戻した鍵の分だけ、控えから消す(答えを待つ間に、起動し直したアプリが足した分は、残す)
+                    cur = self._load()
+                    for key in data["keys"]:
+                        cur.get("keys", {}).pop(key, None)
+                    self._save(cur)
         if done:
             log.info("ブラウザの設定: 元に戻しました")
         else:

@@ -676,6 +676,15 @@ def resolve(
     return direct, s
 
 
+def _join_app_job(proc: subprocess.Popen) -> None:
+    """本体が落ちても、作業のプロセス(と、その子の node.exe)が残らないように、本体と一緒に終わる仕組み(Job)に入れる。"""
+    try:
+        import engine                       # 本体では、読み込み済み
+        engine._JOB.add(proc)
+    except Exception:  # noqa: BLE001  (入れられなくても、変換は続ける)
+        pass
+
+
 def stop_worker(process: Optional[subprocess.Popen]) -> None:
     if process is None or process.poll() is not None:
         return
@@ -967,6 +976,7 @@ class Service:
                 stderr=subprocess.DEVNULL,
                 creationflags=NO_WINDOW,
             )
+            _join_app_job(proc)
             with self._lock:
                 self._worker_proc = proc
             deadline = time.monotonic() + WORKER_TIMEOUT_SEC

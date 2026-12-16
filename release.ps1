@@ -86,6 +86,11 @@ python -m PyInstaller --noconfirm --clean --name $name --noconsole --icon "$root
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 
 $appOut = Join-Path $stage $name
+# PyInstaller also copies the FFmpeg DLLs that bin\ffmpeg.exe needs next to python. ffmpeg.exe loads its own copies in bin,
+# so the extra copies only make the zip about 70 MB bigger.
+Write-Host '== drop duplicated FFmpeg DLLs'
+python -X utf8 tools\release_checks.py dedupe "$appOut"
+if ($LASTEXITCODE -ne 0) { throw 'Could not drop the duplicated FFmpeg DLLs' }
 Write-Host '== docs'
 Copy-Item README.md, THIRD_PARTY_NOTICES.md "$appOut\" -Force -ErrorAction Stop
 # S10 / S13: the ZIP gets a short README.txt (how to start, SmartScreen, uninstall) and the full license texts

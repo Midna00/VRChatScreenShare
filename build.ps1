@@ -44,6 +44,11 @@ python -m PyInstaller --noconfirm --clean --name $name --noconsole --icon "$root
     --distpath "$root\dist" --workpath "$root\build\work" --specpath "$root\build" "$root\main.py"
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 
+# PyInstaller also copies the FFmpeg DLLs that bin\ffmpeg.exe needs next to python (unused: ffmpeg.exe loads its own copies in bin)
+Write-Host '== drop duplicated FFmpeg DLLs'
+python -X utf8 tools\release_checks.py dedupe "$root\dist\$name"
+if ($LASTEXITCODE -ne 0) { throw 'Could not drop the duplicated FFmpeg DLLs' }
+
 Write-Host '== docs'
 Copy-Item README.md, THIRD_PARTY_NOTICES.md "dist\$name\" -Force -ErrorAction Stop
 

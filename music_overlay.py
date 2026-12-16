@@ -1102,6 +1102,7 @@ class MusicCanvas:
         self.frames = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._render_failed = False                      # 描けなかったことを、記録に一度だけ残す
         self._srv: Optional[socket.socket] = None
         self._conn: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
@@ -1586,8 +1587,15 @@ class MusicCanvas:
                 with self._lock:
                     self._conn = conn
                 nxt = time.monotonic()
+                last: Optional[bytes] = None
                 while not self._stop.is_set():
-                    frame = self.render_frame_bgra()
+                    try:
+                        frame = last = self.render_frame_bgra()
+                    except Exception:  # noqa: BLE001  (描けなくても、直前の絵を送り続ける: 止めると、配信の映像が止まる)
+                        if not self._render_failed:
+                            log.exception("音楽の画面を描けません(直前の絵を送ります)")
+                        self._render_failed = True
+                        frame = last if last is not None else bytes(W * H * 4)
                     conn.sendall(frame)
                     self.frames += 1
                     nxt += step

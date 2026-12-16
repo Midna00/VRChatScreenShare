@@ -5,12 +5,14 @@
   python tools/release_checks.py bin --write        bin\\SHA256.txt を、いまの同梱部品で作り直す(部品を入れ替えたとき)
   python tools/release_checks.py thumbprints        署名に使ってよい証明書(app_updater の許可リスト)
   python tools/release_checks.py smoke <dir>        作った exe を起動して、操作画面のサーバーが立つまで待つ
+  python tools/release_checks.py dedupe <dir>       作ったアプリから、FFmpeg の DLL の重複(使われない写し)を消す
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
 BIN_SUMS = BIN / "SHA256.txt"
 NOT_HASHED = {"proccap.exe", "SHA256.txt"}      # proccap.exe は、ビルドのたびに作り直す
+FFMPEG_DLL = re.compile(r"(?i)^(av[a-z]+|sw[a-z]+|postproc)-\d+\.dll$")
 
 
 def check_lock() -> int:
@@ -46,6 +49,36 @@ def check_lock() -> int:
 def _bin_hashes() -> dict[str, str]:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(BIN.iterdir()) if p.is_file() and p.name not in NOT_HASHED}
+
+
+def _sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def dedupe(app_dir: Path) -> int:
+    """PyInstaller は、bin\\ffmpeg.exe が使う FFmpeg の DLL を、_internal にも写す。ffmpeg.exe は、自分のフォルダ(bin)の DLL を
+    読むので、上の階層の写しは使われない(配布物が約 70 MB 重くなるだけ)。中身が同じものだけを消す。"""
+    internal = app_dir / "_internal"
+    if not (internal / "bin" / "ffmpeg.exe").is_file():
+        print(f"dedupe NG: {internal / 'bin' / 'ffmpeg.exe'} is missing")
+        return 1
+    removed = 0
+    for src in sorted((internal / "bin").glob("*.dll")):
+        dup = internal / src.name
+        if not FFMPEG_DLL.match(src.name) or not dup.is_file():
+            continue
+        if _sha256(dup) != _sha256(src):
+            print(f"dedupe NG: {dup} differs from {src}")
+            return 1
+        removed += dup.stat().st_size
+        dup.unlink()
+        print(f"removed duplicate: {dup.name}")
+    print(f"dedupe OK ({removed / 1e6:.0f} MB)")
+    return 0
 
 
 def check_bin(write: bool) -> int:
@@ -128,6 +161,8 @@ def main(argv: list[str]) -> int:
         return thumbprints()
     if cmd == "smoke" and len(argv) >= 2:
         return smoke(Path(argv[1]))
+    if cmd == "dedupe" and len(argv) >= 2:
+        return dedupe(Path(argv[1]))
     print(__doc__)
     return 2
 

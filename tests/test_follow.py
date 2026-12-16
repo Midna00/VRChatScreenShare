@@ -199,7 +199,7 @@ class FitTests(unittest.TestCase):
         wc = engine.WindowCapture.__new__(engine.WindowCapture)
         wc.ffmpeg, wc.hwnd, wc.fps, wc.in_w, wc.in_h, wc.w, wc.h = "ffmpeg", 77, 30, 800, 600, 1920, 1080
         g = wc.capture_args()[wc.capture_args().index("-i") + 1]
-        self.assertIn("scale=1440:1080", g)
+        self.assertIn("width=1440:height=1080", g)                 # 枠に収める大きさ(GPU で)
         self.assertIn("pad=1920:1080:240:0:color=black", g)
         wc.in_w, wc.in_h = 1920, 1080
         g = wc.capture_args()[wc.capture_args().index("-i") + 1]

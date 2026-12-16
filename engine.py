@@ -31,6 +31,7 @@ import urllib.error
 import unicodedata
 import urllib.parse
 import urllib.request
+import uuid
 from collections import deque
 from dataclasses import dataclass, field, fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -759,6 +760,59 @@ def monitor_size(ffmpeg: str, idx: int) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
+class _DxgiOutputDesc(ctypes.Structure):
+    _fields_ = [("DeviceName", ctypes.c_wchar * 32), ("DesktopCoordinates", wt.RECT), ("AttachedToDesktop", wt.BOOL),
+                ("Rotation", ctypes.c_int), ("Monitor", ctypes.c_void_p)]
+
+
+def _com(obj: ctypes.c_void_p, index: int, *args, argtypes: tuple = ()) -> int:
+    """COM の関数(vtable の index 番目)を呼び、HRESULT を返す。"""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])(obj, *args)
+
+
+def monitor_handle(idx: int) -> tuple[int, int, int]:
+    """ddagrab の output_idx の画面の (HMONITOR, 幅, 高さ)。ddagrab と同じく、1 番目の GPU の idx 番目の出力を見る。
+    2 つ目の GPU にも画面がつながっているとき(GPU の順は、プロセスごとに違うことがあり、取り違えうる)・わからないときは (0, 0, 0)。"""
+    user32, pp = ctypes.windll.user32, ctypes.POINTER(ctypes.c_void_p)
+    objs: list = []
+    old = None
+    found = (0, 0, 0)
+    try:
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        old = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))      # 拡大率を掛けない大きさで(ddagrab と同じ)
+        iid = (ctypes.c_ubyte * 16)(*uuid.UUID("770aae78-f26f-4dba-a829-253c83d1b387").bytes_le)     # IDXGIFactory1
+        f = ctypes.c_void_p()
+        if ctypes.WinDLL("dxgi").CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(f)) < 0 or not f:
+            return (0, 0, 0)
+        objs.append(f)
+        for a in range(16):
+            ad = ctypes.c_void_p()
+            if _com(f, 7, a, ctypes.byref(ad), argtypes=(ctypes.c_uint, pp)) < 0:            # IDXGIFactory::EnumAdapters
+                break
+            objs.append(ad)
+            for o in range(16):
+                out = ctypes.c_void_p()
+                if _com(ad, 7, o, ctypes.byref(out), argtypes=(ctypes.c_uint, pp)) < 0:      # IDXGIAdapter::EnumOutputs
+                    break
+                objs.append(out)
+                if a:
+                    return (0, 0, 0)                                                      # 2 つ目の GPU にも、画面がある
+                d = _DxgiOutputDesc()
+                if o == idx and _com(out, 7, ctypes.byref(d), argtypes=(ctypes.POINTER(_DxgiOutputDesc),)) >= 0:   # IDXGIOutput::GetDesc
+                    r = d.DesktopCoordinates
+                    found = (d.Monitor or 0, r.right - r.left, r.bottom - r.top)
+        return found
+    except Exception:  # noqa: BLE001  (わからなければ、ddagrab で取り込む)
+        return (0, 0, 0)
+    finally:
+        for o in reversed(objs):
+            _com(o, 2)                                                                    # Release
+        if old:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old))
+
+
 def list_audio_devices(ffmpeg: str) -> list[str]:
     """DirectShow の音声入力デバイス(マイク等)。"""
     out = _run([ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"], 10)
@@ -959,8 +1013,111 @@ def proccap_path() -> Optional[Path]:
     return None
 
 
+class _ProccapWatch:
+    """proccap を起動したままにして、一定の間隔で出す一覧(--sessions / --route-state と同じ形)を受け取る。
+    1〜2 秒ごとに起動し直すと、.NET の起動だけで 1 回 約 50 ms の CPU を使う(起動したままなら 1 回 約 10 ms)。
+    2 回目の呼び出し(くり返し使われている)から起動し、IDLE_SEC 使われなければ止める。
+    使えないとき(古い proccap・起動できない・一覧が届かない)は None を返すので、呼んだ側は 1 回ずつの起動に戻る。"""
+    IDLE_SEC = 30.0
+    REPEAT_SEC = 10.0
+
+    def __init__(self, what: str, interval_ms: int) -> None:
+        self.what, self.interval_ms = what, interval_ms
+        self._cv = threading.Condition()
+        self._proc: Optional[subprocess.Popen] = None
+        self._out: Optional[str] = None
+        self._out_at = 0.0
+        self._used = -1e9
+        self._retry_at = 0.0
+        self._fails = 0
+        self._bypass_until = 0.0
+
+    def changed(self) -> None:
+        """状態を変えた(出力先・ミュート)。変える前に取った一覧を使わないよう、しばらく 1 回ずつの起動で読む。"""
+        with self._cv:
+            self._out = None
+            self._bypass_until = time.monotonic() + 2 * self.interval_ms / 1000 + 1.0
+
+    def latest(self, max_age: float, wait: float = 2.0) -> Optional[str]:
+        now = time.monotonic()
+        with self._cv:
+            repeated, self._used = now - self._used < self.REPEAT_SEC, now
+            if now < self._bypass_until:
+                return None
+            if self._proc is None and (not repeated or now < self._retry_at or not self._start()):
+                return None
+            end = now + wait
+            while True:
+                if self._out is not None and time.monotonic() - self._out_at <= max_age:
+                    return self._out
+                left = end - time.monotonic()
+                if self._proc is None or left <= 0:
+                    return None
+                self._cv.wait(left)
+
+    def _start(self) -> bool:
+        exe = proccap_path()
+        if not exe:
+            return False
+        try:
+            p = subprocess.Popen([str(exe), "--watch", self.what, str(self.interval_ms)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+        except OSError:
+            self._retry_at = time.monotonic() + 60.0
+            return False
+        _JOB.add(p)
+        self._proc, self._out = p, None
+        threading.Thread(target=self._read, args=(p,), daemon=True, name=f"proccap-{self.what}").start()
+        return True
+
+    def _read(self, p: subprocess.Popen) -> None:
+        lines: list[str] = []
+        got = False
+        try:
+            for raw in p.stdout:
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if line not in (".", "!"):
+                    lines.append(line)
+                    continue
+                if line == ".":
+                    got = True
+                    with self._cv:
+                        self._out, self._out_at = "\n".join(lines), time.monotonic()
+                        self._cv.notify_all()
+                lines = []                                    # "!" は、失敗した回: 捨てる
+                if time.monotonic() - self._used > self.IDLE_SEC:
+                    break                                     # 使われていない: 止める(次に使うとき、また起動する)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self._cv:
+                if self._proc is p:
+                    self._proc = None
+                self._fails = 0 if got else self._fails + 1
+                self._retry_at = time.monotonic() + (1.0 if got else min(300.0, 15.0 * 2 ** self._fails))
+                self._cv.notify_all()
+            try:
+                p.stdin.close()                               # proccap は、標準入力が閉じたら終わる
+                p.wait(3)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                try:
+                    p.kill()
+                    p.wait(3)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            _close_pipes(p)
+
+
+_SESSIONS_WATCH = _ProccapWatch("sessions", 1500)       # ミキサー(1.5 秒ごと)と、待機中の画面の一覧
+_ROUTE_WATCH = _ProccapWatch("route-state", 2000)       # 「PC では鳴らさない」(2 秒ごと)
+
+
 def run_proccap(args: list) -> tuple[int, str]:
     """proccap.exe の短い操作(--route-state など)を実行する。見つからない・失敗は (-1, "")。"""
+    if list(args) == ["--route-state"]:
+        out = _ROUTE_WATCH.latest(max_age=3.0)
+        if out is not None:
+            return 0, out
     exe = proccap_path()
     if not exe:
         return -1, ""
@@ -970,6 +1127,9 @@ def run_proccap(args: list) -> tuple[int, str]:
     except (OSError, subprocess.SubprocessError):
         log.exception("proccap の操作に失敗しました")
         return -1, ""
+    finally:
+        if args and args[0] in ("--route", "--mute"):
+            _ROUTE_WATCH.changed()
 
 
 def app_audio_supported() -> bool:
@@ -1603,6 +1763,17 @@ def window_output_size(w: int, h: int, max_h: int) -> tuple[int, int]:
     return ow, oh
 
 
+SCREEN_FIRST_FRAME_SEC = 5.0                          # 画面を GPU で縮める取り込みの、最初のフレームを待つ長さ
+
+
+def gpu_fit_size(in_w: int, in_h: int, fw: int, fh: int) -> tuple[int, int]:
+    """ウィンドウの取り込み(gfxcapture)に、GPU で縮めさせる大きさ。GPU の bicubic は、2 倍を超えて縮めると、細かい文字が
+    ちらつくので、そのときは 2 倍の大きさまでを GPU で、残りを CPU(swscale)で縮める。"""
+    if in_w > 2 * fw or in_h > 2 * fh:
+        return 2 * fw, 2 * fh
+    return fw, fh
+
+
 def fit_into(in_w: int, in_h: int, w: int, h: int) -> tuple[int, int, int, int]:
     """in_w×in_h の映像を、w×h の枠に、縦横比を保って収める。(幅, 高さ, 左の余白, 上の余白)。すべて偶数。
     ほとんど同じ縦横比(誤差 2 ピクセル以内)なら、枠いっぱいに引き伸ばす(余白なし)。"""
@@ -1763,6 +1934,10 @@ class WindowCapture:
     pip_protected = False
     launched = 0.0                                    # 取り込みを始めた時刻
     hold = False                                      # True の間(「映像を隠す」の間)は、取り替えを受け付けない
+    gpu_scale = True                                  # GPU(gfxcapture)で縮める。始まらなければ、元の方式(CPU で縮める)に戻す
+    screen_lookup: Optional[Callable[[int], tuple[int, int, int]]] = None   # 画面の HMONITOR を調べる(本物の配信だけ monitor_handle)
+    _launched_gpu = False
+    _pip_launched_gpu = False
 
     @property
     def capturing(self) -> bool:
@@ -1784,14 +1959,44 @@ class WindowCapture:
         fw, fh, x, y = self.fit()
         cur = 1 if self.show_cursor else 0
         if self.monitor >= 0:
-            graph = (f"ddagrab=output_idx={self.monitor}:framerate={self.fps}:draw_mouse={cur},hwdownload,format=bgra,"
-                     f"scale={fw}:{fh}:flags=bicubic")
+            hmon = self._screen_hmonitor(fw, fh)
+            if hmon:
+                graph = self._gfx_graph(f"hmonitor={hmon}", self.in_w, self.in_h, fw, fh, cur)
+            else:
+                # ddagrab の映像は、CPU で縮める。同梱の ffmpeg の scale_d3d11 は出力を作れず(0x80070057)、Vulkan・OpenCL へも渡せない(実測)
+                graph = (f"ddagrab=output_idx={self.monitor}:framerate={self.fps}:draw_mouse={cur},hwdownload,format=bgra,"
+                         f"scale={fw}:{fh}:flags=bicubic")
         else:
-            graph = (f"gfxcapture=hwnd={self.hwnd}:max_framerate={self.fps}:capture_cursor={cur}:width={self.in_w}:height={self.in_h}:"
-                     f"resize_mode=scale_aspect,hwdownload,format=bgra,scale={fw}:{fh}:flags=bicubic")
+            graph = self._gfx_graph(f"hwnd={self.hwnd}", self.in_w, self.in_h, fw, fh, cur)
         if (fw, fh) != (self.w, self.h):
             graph += f",pad={self.w}:{self.h}:{x}:{y}:color=black"
         return graph
+
+    def _screen_hmonitor(self, fw: int, fh: int) -> int:
+        """画面も GPU(gfxcapture)で縮めるなら、その画面の HMONITOR。0 なら、ddagrab で取り込み、CPU で縮める
+        (縮めないとき・Windows 10(画面全体に黄色い枠が出て、消せない)・ddagrab と同じ画面だと確かめられないとき)。"""
+        lookup = self.screen_lookup
+        if lookup is None or not self.gpu_scale or (fw >= self.in_w and fh >= self.in_h) or sys.getwindowsversion().build < 22000:
+            return 0
+        try:
+            h, w, hh = lookup(self.monitor)
+        except Exception:  # noqa: BLE001  (調べられなければ、元の方式で取り込む)
+            log.exception("画面の識別子を調べられません")
+            return 0
+        return h if h and (w, hh) == (self.in_w, self.in_h) else 0
+
+    def _gfx_graph(self, target: str, in_w: int, in_h: int, fw: int, fh: int, cursor: int) -> str:
+        """ウィンドウ(target="hwnd=…")か画面("hmonitor=…")を取り込んで、fw×fh(BGRA)にする式。
+        GPU で縮める(gpu_scale)か、元の方式(取り込んだ大きさのまま、CPU で縮める。画面は ddagrab なので、ここは通らない)。
+        CPU の縮小は、1440p→1080p で 1 枚 約 2.4 ms、2160p→1080p で 約 11 ms(60fps でコアの 14%・68%)。"""
+        src = f"gfxcapture={target}:max_framerate={self.fps}:capture_cursor={cursor}:"
+        if self.gpu_scale:
+            gw, gh = gpu_fit_size(in_w, in_h, fw, fh)
+            g = src + f"width={gw}:height={gh}:resize_mode=scale_aspect:scale_mode=bicubic,hwdownload,format=bgra"
+        else:
+            gw, gh = in_w, in_h
+            g = src + f"width={in_w}:height={in_h}:resize_mode=scale_aspect,hwdownload,format=bgra"
+        return g if (gw, gh) == (fw, fh) else g + f",scale={fw}:{fh}:flags=bicubic"
 
     def pip_geometry(self) -> tuple[int, int, int, int]:
         """ピクチャ・イン・ピクチャの、(幅, 高さ, x, y)。枠の幅の割合(pip_scale)で決め、2 つ目の窓の縦横比を保つ。枠の半分を超えない。"""
@@ -1845,9 +2050,8 @@ class WindowCapture:
             return None
         pw, ph, x, y = self.pip_geometry()
         iw, ih = self.pip_dim
-        pip = (f"gfxcapture=hwnd={self.pip_hwnd}:max_framerate={self.fps}:capture_cursor=0:width={iw}:height={ih}:"
-               f"resize_mode=scale_aspect,hwdownload,format=bgra,scale={pw}:{ph}:flags=bicubic,"
-               f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=2,setpts=N/({self.fps}*TB),format=yuv420p")
+        pip = (self._gfx_graph(f"hwnd={self.pip_hwnd}", iw, ih, pw, ph, 0) +
+               f",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=2,setpts=N/({self.fps}*TB),format=yuv420p")
         args = [self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostats", "-f", "lavfi", "-i", pip,
                 "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
         return args, (pw, ph, x, y)
@@ -1857,9 +2061,8 @@ class WindowCapture:
         if self.pip_hwnd and self.pip_dim[0] >= 16 and self.pip_dim[1] >= 16:
             pw, ph, x, y = self.pip_geometry()
             iw, ih = self.pip_dim
-            pip = (f"gfxcapture=hwnd={self.pip_hwnd}:max_framerate={self.fps}:capture_cursor=0:width={iw}:height={ih}:"
-                   f"resize_mode=scale_aspect,hwdownload,format=bgra,scale={pw}:{ph}:flags=bicubic,"
-                   f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=2")                         # 白い細い枠(重ねた窓だと、わかるように)
+            pip = (self._gfx_graph(f"hwnd={self.pip_hwnd}", iw, ih, pw, ph, 0) +
+                   ",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=2")                         # 白い細い枠(重ねた窓だと、わかるように)
             graph = f"{graph}[a];{pip}[b];[a][b]overlay=x={x}:y={y}:eof_action=repeat:repeatlast=1,setpts=N/({self.fps}*TB),format=yuv420p"
         else:
             graph += f",setpts=N/({self.fps}*TB),format=yuv420p"
@@ -1936,8 +2139,10 @@ class WindowCapture:
                 self._phone_fps = 0
                 self._phone_fps_at = time.monotonic()
                 self._phone_last_seq = 0
+            args = self._primary_capture_args()
+            self._launched_gpu = self.gpu_scale and any("gfxcapture=" in a for a in args)   # 始まらなければ、元の方式に戻す
             self.proc = subprocess.Popen(
-                self._primary_capture_args(),
+                args,
                 stdin=subprocess.PIPE if is_phone_main else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 bufsize=0, creationflags=spawn_flags())
@@ -1976,6 +2181,7 @@ class WindowCapture:
             self._phone_fps = 0
             self._phone_fps_at = time.monotonic()
             self._phone_last_seq = 0
+            self._pip_launched_gpu = self.gpu_scale and bool(self.pip_hwnd) and not self.pip_camera
             self._pip_proc = subprocess.Popen(
                 args, stdin=subprocess.PIPE if is_phone else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -2191,6 +2397,7 @@ class WindowCapture:
                 while got < self.frame_bytes:
                     n = proc.stdout.readinto(view[got:])
                     if not n:
+                        self._gpu_scale_failed(proc, gen, pip=False)
                         return
                     got += n
                 raw = bytes(buf)                          # 3MB 超のコピーをロック外で済ませ、送出スレッドを待たせない
@@ -2226,6 +2433,7 @@ class WindowCapture:
                 while got < pbytes:
                     n = proc.stdout.readinto(view[got:])
                     if not n:
+                        self._gpu_scale_failed(proc, pgen, pip=True)
                         return
                     got += n
                 pframe = bytes(buf)
@@ -2263,6 +2471,30 @@ class WindowCapture:
                 return
             self._stop.wait(0.4)
 
+    def _gpu_scale_failed(self, proc: subprocess.Popen, gen: int, pip: bool) -> None:
+        """GPU で縮める取り込みが、1 枚も出さずに止まった: 元の方式(CPU で縮める)で、すぐに取り込み直す(この取り込みの間は、元の方式)。"""
+        launched_gpu, frames = (self._pip_launched_gpu, self._pip_frames) if pip else (self._launched_gpu, self.target_frames)
+        if not launched_gpu or frames or self._stop.is_set():
+            return
+        try:
+            proc.wait(2)
+        except subprocess.TimeoutExpired:
+            return
+        self.gpu_scale = False                            # 見張りが起動し直しても、元の方式になる
+        with self._ctl:
+            if self._stop.is_set() or self.hold or gen != (self._pip_gen if pip else self._gen):
+                return
+            log.warning("GPU で縮める取り込みが始まりませんでした。CPU で縮めます: %s", " / ".join(list(self.stderr_tail)[-2:]))
+            try:
+                if pip:
+                    self._kill_pip_proc()
+                    self._launch_pip()
+                else:
+                    self._kill_proc()
+                    self._launch()
+            except OSError:
+                log.exception("取り込みを、元の方式で始め直せませんでした")
+
     def _read_errors(self, proc: subprocess.Popen) -> None:
         try:
             for raw in iter(proc.stderr.readline, b""):
@@ -2298,7 +2530,17 @@ class WindowCapture:
         """止まった画面では、最初のフレームが来ないことがある。再描画を促し、それでも来なければ、1 枚だけ別の方法で取る。
         守られているゲームのウィンドウには、何も送らない(再描画の要求も、PrintWindow も)。
         重ねるウィンドウ(pip)は、最初のフレームが出るまで、再描画を促し、それでも出ないときは、1 度だけ、窓を 1 ピクセル広げて戻す
-        (動きのない窓は、中身が変わらないと、フレームを出さない。重ねる窓の最初のフレームが来ないと、合成の映像は、始まらない)。"""
+        (動きのない窓は、中身が変わらないと、フレームを出さない。重ねる窓の最初のフレームが来ないと、合成の映像は、始まらない)。
+        画面を GPU で縮める取り込み(gfxcapture)で、最初のフレームが来ないとき(まれ。ロック中に見た)は、止めて、元の方式(ddagrab。
+        止まった画面でも、くり返し出す)に戻す(読み取りの終わりで、_gpu_scale_failed)。"""
+        if self.monitor >= 0 and self._launched_gpu and not pip:
+            if not self._stop.wait(SCREEN_FIRST_FRAME_SEC) and gen == self._gen and self.target_frames == 0 and proc.poll() is None:
+                log.warning("画面の取り込み(GPU で縮める)から、映像が来ません。元の方式に戻します")
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            return
         if protected and not pip:
             return
         user32 = ctypes.windll.user32
@@ -2401,15 +2643,18 @@ def display_name(exe: str) -> str:
 def list_audio_sessions(timeout: float = 4.0) -> list[dict]:
     """音を出す(出したことがある)アプリの一覧。Windows の「音量ミキサー」と同じ情報(オーディオセッション)。
     [{"pid", "exe", "state"(1 = 再生中), "peak"(0〜1)}]。システム音(通知音)は、含まない。"""
-    exe = proccap_path()
-    if not exe:
-        return []
-    try:
-        r = subprocess.run([str(exe), "--sessions"], capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        return []
+    text = _SESSIONS_WATCH.latest(max_age=2.5)
+    if text is None:
+        exe = proccap_path()
+        if not exe:
+            return []
+        try:
+            r = subprocess.run([str(exe), "--sessions"], capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        text = r.stdout.decode("utf-8", "replace")
     out: list[dict] = []
-    for line in r.stdout.decode("utf-8", "replace").splitlines():
+    for line in text.splitlines():
         parts = line.strip().split(chr(9))
         if len(parts) < 4:
             continue
@@ -4142,6 +4387,7 @@ class Streamer:
         self._quiet = quiet.QuietLocal(run_proccap, paths.data_dir() / "audio_quiet.json")    # PC では鳴らさない(VRChat の中で聞く)
         self._browser_policy = browserpolicy.BrowserPolicy(paths.data_dir() / "browser_policy.json")  # 隠れたブラウザも描き続ける
         self._policy_seen: set[int] = set()                                    # この配信で、ブラウザかどうかを調べたウィンドウ
+        self._policy_ok: dict[str, bool] = {}                                  # この配信で設定を入れたブラウザ → 入れ直したか
         self._lyric_offsets_file = paths.data_dir() / "lyric_offsets.json"    # 曲ごとの、歌詞のタイミングの調整(秒。正 = 遅らせる)
         self._lyric_offsets: Optional[dict[str, float]] = None                 # 初めて使うときに読む
         self._lyric2_file = d / "nowplaying_lyric2.txt"
@@ -4370,6 +4616,7 @@ class Streamer:
             self.error = ""
             self.warnings = {}
             self._policy_seen = set()
+            self._policy_ok = {}
             if getattr(self, "_browser_policy", None) is not None:
                 self._browser_policy.declined = False         # 前の配信で断られても、この配信では、もう一度聞く
             self.urls = {}
@@ -4698,6 +4945,16 @@ class Streamer:
             return True, "この曲の歌詞のタイミングを、元に戻しました"
         return True, f"この曲の歌詞を {abs(v):.1f} 秒{'遅らせて' if v > 0 else '早めて'}います"
 
+    def _music_guard(self, gen: int) -> None:
+        """音楽の表示を更新し続ける。思わぬ例外で止まると、曲名・歌詞が固まったままになるので、受け止めて、続ける。"""
+        while self._gen == gen and self.phase in ("starting", "live"):
+            try:
+                self._music_loop(gen)
+                return
+            except Exception:  # noqa: BLE001
+                self._throttled_exception("music", "音楽の表示の更新で例外(続けます)")
+                time.sleep(1.0)
+
     def _music_loop(self, gen: int) -> None:
         last_text: Optional[tuple[str, str]] = None
         last_cover: Optional[str] = None
@@ -4920,6 +5177,7 @@ class Streamer:
         canvas = window_output_size(max(16, cw), max(16, ch), s.height)
         wc = WindowCapture(ffmpeg, first["hwnd"] if first else 0, s.fps, s.height, canvas, self._render_idle(ffmpeg, canvas),
                            show_cursor=s.show_cursor)
+        wc.screen_lookup = monitor_handle                 # 画面に移ったときも、GPU で縮める
         wc.start()
         self._track_owned(wc.stop)
         if first:
@@ -5551,6 +5809,7 @@ class Streamer:
             canvas = window_output_size(mw, mh, s.height)
             wc = WindowCapture(ffmpeg, 0, s.fps, s.height, canvas, self._render_idle(ffmpeg, canvas), monitor=s.monitor_index, monitor_dim=(mw, mh),
                                show_cursor=s.show_cursor)
+            wc.screen_lookup = monitor_handle
             wc.start()
             self._track_owned(wc.stop)
         except (RuntimeError, OSError) as e:
@@ -5584,6 +5843,7 @@ class Streamer:
         if not hwnd:
             raise RuntimeError("選んだウィンドウが見つかりません。ウィンドウが閉じられていないか確認してください。")
         wc = WindowCapture(ffmpeg, hwnd, s.fps, s.height, show_cursor=s.show_cursor)       # 最小化中などは、ここで、分かりやすい例外
+        wc.screen_lookup = monitor_handle
         wc.start()
         self._track_owned(wc.stop)
         end = time.time() + 2.5
@@ -5815,7 +6075,7 @@ class Streamer:
         self._ffmpeg_ctx = (ffmpeg, s, enc, loop_info)
 
         if s.source == "music":
-            threading.Thread(target=self._music_loop, args=(self._gen,), daemon=True).start()
+            threading.Thread(target=self._music_guard, args=(self._gen,), daemon=True).start()
 
         # 3) URL
         ip = lan_ip()
@@ -6803,6 +7063,23 @@ class Streamer:
             seen.add(hwnd)
             if exe in browserpolicy.BROWSERS:
                 threading.Thread(target=self._apply_browser_policy, args=(exe,), daemon=True).start()
+        self._recheck_browser_policy(bp)
+
+    POLICY_RECHECK_SEC = 15.0
+
+    def _recheck_browser_policy(self, bp) -> None:
+        """入れた設定が、配信中に戻っていたら(閉じたばかりの古い方のアプリの確認に、あとから「はい」が押された等)、
+        ブラウザごとに 1 度だけ入れ直す(何度も戻されるときに、確認を出し続けない)。"""
+        ok = getattr(self, "_policy_ok", {})
+        now = time.monotonic()
+        if not ok or now < getattr(self, "_policy_check_at", 0.0):
+            return
+        self._policy_check_at = now + self.POLICY_RECHECK_SEC
+        for exe, redone in list(ok.items()):
+            if not redone and not bp.applied(exe):
+                ok[exe] = True
+                log.info("ブラウザの設定が、配信中に戻されたため、入れ直します: %s", exe)
+                threading.Thread(target=self._apply_browser_policy, args=(exe,), daemon=True).start()
 
     BROWSER_ASK_MSG = ("ブラウザが隠れても映像が止まらないよう、Windows の確認を出しています。"
                        "タスクバーで点滅しているときは、開いて「はい」を押してください(アプリを閉じるときに、元に戻します)。")
@@ -6817,6 +7094,8 @@ class Streamer:
         if r == "busy":
             return                                            # 先に出した確認の答えを待っている(その結果で、知らせを書き換える)
         self.warnings.pop("browser", None)
+        if r in ("applied", "already"):
+            getattr(self, "_policy_ok", {}).setdefault(exe, False)   # 配信中に戻されていないか、見回りで確かめる
         if r == "applied":
             self._log("ブラウザが隠れても止まらないよう、設定を入れました(アプリを閉じるときに、元に戻します)")
         elif r == "declined":
@@ -6948,7 +7227,7 @@ class Streamer:
                 try:
                     self._browser_policy_tick(wc)
                 except Exception:  # noqa: BLE001  (設定を入れられなくても、配信の監視は止めない)
-                    self._throttled_exception("watch4", "ブラウザの設定で例外")
+                    self._throttled_exception("watch4b", "ブラウザの設定で例外")
             if getattr(wc, "phone_main", False) and not self._hidden and not wc.capturing:
                 try:
                     wc._launch()
@@ -7524,6 +7803,9 @@ class Streamer:
             # 立ち上がらなかった(または、まだ配信サーバーに届かない)。止まったプロセスは、監視の対象に残してあるので、
             # 次の巡回で、もう一度(回数の上限まで)試す。上限に達すれば、止めて、エラーを出す
             self._log("再開した映像が、まだ配信サーバーに届いていません")
+            # 「再開しています」を残すと、止まりの見張り・自動の調整が、休んだままになる。外して、見張りに任せる
+            # (出力が進まないままなら、止まりの見張りが、回数の上限まで、もう一度再開する)
+            self.warnings.pop("restart", None)
             return True
         self.warnings.pop("restart", None)
         self._log("映像を再開しました")

@@ -82,7 +82,7 @@ class CaptureArgsTests(unittest.TestCase):
         self.assertIn("capture_cursor=0", g)                           # 重ねる窓には、マウスの印を出さない
         self.assertTrue(g.endswith("format=yuv420p"))
         pw, ph, x, y = wc.pip_geometry()
-        self.assertIn(f"scale={pw}:{ph}", g)
+        self.assertIn(f"width={pw}:height={ph}", g)                    # 重ねる大きさに、GPU で縮める
         self.assertIn(f"overlay=x={x}:y={y}", g)
 
     def test_pip_over_a_monitor_capture(self):

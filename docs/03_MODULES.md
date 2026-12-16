@@ -23,7 +23,7 @@
 | `updater.py` | 部品の自動更新(ハッシュ照合・署名確認・動作確認・失敗時に戻す) | |
 | `paths.py` | データの置き場(`%LOCALAPPDATA%\VRChatScreenShare`)・同梱の部品の場所 | |
 | `ui/` | 画面(HTML/CSS/JS。ビルド不要。フレームワークなし) | |
-| `tools/proccap.cs` | アプリごとの音の取り込み(Windows の「プロセス別ループバック」)の小さな実行ファイル。**他プロセスのハンドルを開かない** | |
+| `tools/proccap.cs` | アプリごとの音の取り込み(Windows の「プロセス別ループバック」)の小さな実行ファイル。**他プロセスのハンドルを開かない**。音のアプリの一覧・出力先の状態は、起動したまま一定の間隔で出す形(`--watch`。`engine._ProccapWatch`)でも読む(毎回起動するより軽い) | |
 | `scripts/smtc_watch.ps1` | 再生中の曲の情報(音楽モード) | |
 | `build.ps1` | PyInstaller でビルド・署名・zip | |
 

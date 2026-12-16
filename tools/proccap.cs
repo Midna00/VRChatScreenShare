@@ -8,6 +8,8 @@
 //          proccap.exe --route-state         (出力機器と、音のセッションの一覧。「PC では鳴らさない」用)
 //          proccap.exe --route <機器ID|default> <pid>...   (アプリの出力先を移す / 既定に戻す)
 //          proccap.exe --mute <機器ID> 1|0   (出力機器のミュート / 解除)
+//          proccap.exe --watch sessions|route-state <ミリ秒>   (起動したまま、その間隔で --sessions / --route-state と同じ一覧を出す。
+//                                             1 回分の終わりに "." の行。失敗した回は "!"。標準入力が閉じたら終わる)
 // ビルド: build.ps1 が、Windows 標準の csc.exe(C# 5)でコンパイルし、bin\proccap.exe にする。
 using System;
 using System.Collections.Generic;
@@ -387,14 +389,17 @@ static class ProcCap
     // アプリの音量を下げると、取り込む音も消える(実測)。そのアプリだけを、誰も聞いていない出力機器へ移すと、
     // PC では鳴らずに、取り込みには音が残る。移す仕組みは、Windows の「音量ミキサー」のアプリごとの出力先と同じもの(非公開の AudioPolicyConfig)。
     // VRChat には触れない(どの機器を使っているかを、セッションの一覧で見るだけ)。他のプロセスは開かない。
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
+
     static string DeviceName(IMMDevice dev)
     {
         IPropertyStore ps;
         if (dev.OpenPropertyStore(0, out ps) < 0) return "";
         var k = new PropKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };     // PKEY_Device_FriendlyName
         PropVar v;
-        if (ps.GetValue(ref k, out v) < 0 || v.vt != 31 || v.p == IntPtr.Zero) return "";
-        return Marshal.PtrToStringUni(v.p) ?? "";
+        if (ps.GetValue(ref k, out v) < 0) return "";
+        try { return v.vt == 31 && v.p != IntPtr.Zero ? Marshal.PtrToStringUni(v.p) ?? "" : ""; }
+        finally { PropVariantClear(ref v); }      // 名前の文字列を返す(起動したままの見張りで、毎回の分がたまらないように)
     }
 
     static string Clean(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
@@ -499,9 +504,35 @@ static class ProcCap
         return hr >= 0 ? 0 : 1;
     }
 
+    // 起動したまま、ms ごとに一覧を出す。毎回起動すると、.NET の起動だけで 1 回 約 50 ms の CPU を使う(見張りは 1〜2 秒ごと)。
+    static int Watch(string what, int ms)
+    {
+        var closed = new ManualResetEvent(false);
+        var stdin = new Thread(() => { try { while (Console.In.Read() >= 0) { } } catch (Exception) { } closed.Set(); });
+        stdin.IsBackground = true;
+        stdin.Start();
+        while (true)
+        {
+            int rc;
+            try { rc = what == "route-state" ? RouteState() : Sessions(); }
+            catch (Exception e) { Log("error " + e.Message); rc = 1; }
+            try { Console.WriteLine(rc == 0 ? "." : "!"); Console.Out.Flush(); }
+            catch (Exception) { return 0; }                 // 読む側が閉じた
+            GC.Collect(); GC.WaitForPendingFinalizers();    // 使い終えた COM の参照を、すぐ返す(MTA なので、待っても止まらない)
+            if (closed.WaitOne(ms)) return 0;               // 呼んだ側が終わった(標準入力が閉じた)
+        }
+    }
+
     [MTAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == "--watch" && (args[1] == "sessions" || args[1] == "route-state"))
+        {
+            int ms;
+            if (!int.TryParse(args[2], out ms) || ms < 200) ms = 1000;
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            return Watch(args[1], ms);
+        }
         if (args.Length >= 1 && (args[0] == "--route-state" || args[0] == "--route" || args[0] == "--mute"))
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -519,7 +550,11 @@ static class ProcCap
         string exe = null; int pid = 0;
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--sessions") return Sessions();
+            if (args[i] == "--sessions")
+            {
+                Console.OutputEncoding = new System.Text.UTF8Encoding(false);    // 読む側は UTF-8(日本語の名前の実行ファイルも、正しく渡す)
+                return Sessions();
+            }
             if (args[i] == "--exe" && i + 1 < args.Length) exe = args[++i];
             else if (args[i] == "--pid" && i + 1 < args.Length) int.TryParse(args[++i], out pid);
             else if (args[i] == "--list")

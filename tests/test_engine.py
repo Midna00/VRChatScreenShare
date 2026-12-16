@@ -630,8 +630,13 @@ class MusicModeTests(unittest.TestCase):
                 try:
                     t = threading.Thread(target=s._music_loop, args=(s._gen,), daemon=True)
                     t.start()
+                    def published() -> bool:              # 曲名を出してから、ファイルに書くまでの、わずかな間に見に行かない
+                        try:
+                            return s.now_playing == "B - 2" and s._music_file.read_text(encoding="utf-8") == "B - 2"
+                        except OSError:
+                            return False
                     for _ in range(100):
-                        if s.now_playing == "B - 2":
+                        if published():
                             break
                         real_sleep(0.02)
                     self.assertEqual(s.now_playing, "B - 2")
@@ -1346,8 +1351,13 @@ class WindowCaptureTests(unittest.TestCase):
         g = a[a.index("-i") + 1]
         self.assertIn("gfxcapture=hwnd=77", g)
         self.assertIn("resize_mode=scale_aspect", g)               # 途中でウィンドウの大きさが変わっても、映像の大きさは変えない
-        self.assertIn("scale=1986:1080", g)
+        self.assertIn("width=1986:height=1080", g)                 # 枠に収める縮小は、GPU(gfxcapture)で
+        self.assertNotIn("scale=", g.replace("resize_mode=scale_aspect", "").replace("scale_mode=", ""))
         self.assertEqual(a[a.index("-fps_mode") + 1], "passthrough")   # 来たフレームを、そのまま出す(数合わせをしない)
+        wc.gpu_scale = False                                          # 元の方式(GPU で始まらなかったとき): CPU で縮める
+        g = wc.capture_args()[a.index("-i") + 1]
+        self.assertIn("width=2560:height=1392", g)
+        self.assertIn("scale=1986:1080", g)
 
     def test_relay_resends_the_latest_frame_at_a_steady_rate_even_when_the_window_is_static(self):
         wc = engine.WindowCapture.__new__(engine.WindowCapture)
@@ -1641,6 +1651,7 @@ class TunnelPublishTests(unittest.TestCase):
     def test_probe_public_returns_false_on_unreachable_host(self):
         s = self.make()
         self.assertFalse(s._probe_public("http://127.0.0.1:9/live/index.m3u8"))
+
 
 
 if __name__ == "__main__":
