@@ -65,5 +65,11 @@
 - 閉じた直後に起動し直すと、古い方の「元に戻す」確認に、あとから「はい」が押されることがある。古い方は、戻した鍵の分だけ控えから消す(新しい方が足した分は、残す)。新しい方は、配信の見張りで 15 秒ごとに、入れたブラウザの設定が残っているかを読み(`BrowserPolicy.applied`)、戻っていたら、ブラウザごとに 1 度だけ入れ直す(`Streamer._recheck_browser_policy`)。
 - 試験: `tests/test_browserpolicy.py`(仮のレジストリ)。実機の確認(確認の画面・ブラウザが実際に描き続けるか)は、手で行う。
 
-## 7.11 そのほか(既存)
+## 7.11 リンクが出ないときは TopazChat で(`Streamer._topaz_fallback_tick`)
+- 外部公開(Cloudflare)のリンクが `TOPAZ_FALLBACK_SEC`(45 秒)出ないままなら、代わりに TopazChat(720p・約 2 Mbps)へも送り、そのリンク(`rtspt://topaz.chat/live/<キー>`)を、主のリンクとして画面に出す(`mainLink` の `topaz`)。設定(`topaz`)は変えない。
+- キーは、設定の `topaz_key` があれば、それを使う。なければ、この配信だけの使い捨て(`vrcss` + 16 桁)。キーを知っている人は、誰でも見られる。
+- あとで Cloudflare のリンクが出たら、主のリンクは、そちらに戻る。TopazChat は、配信を止めるまで送り続ける(そのリンクを貼った人が、見られなくならないように)。
+- 実機の背景(2026-12): Cloudflare の一時公開の名前が、権威 DNS に何分も載らなかった(窓口は 530 / 1016)。名前が 28 秒載らなければ、すぐ作り直す(`_publish_tunnel`。`CF_NAME_MISSING`)。
+
+## 7.12 そのほか(既存)
 音楽モード(曲名・波形・歌詞。`MediaWatcher`・`LyricsFeed`)、アプリごとの音(`MixFeeder`・`proccap.exe`)、録画・リプレイバッファ、ホットキー、待機の画像、設定セット、回線テスト(`speedtest.py`)、接続テスト(`selftest.py`)、部品の自動更新(`updater.py`)。仕様は、`README.md`。

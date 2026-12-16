@@ -249,6 +249,8 @@ function mainLink() {
   const u = state.urls || {};
   if (settings.tunnel) {
     if (u.public_hls) return { key: 'public_hls', url: u.public_hls, scope: 'internet' };
+    // Cloudflare のリンクが出ないときは、代わりに用意した TopazChat のリンク(インターネット越しに見られる)
+    if (u.topaz_rtsp && (state.topaz || {}).auto) return { key: 'topaz_rtsp', url: u.topaz_rtsp, scope: 'topaz' };
     if (state.tunnel === 'failed') {
       const k = u.lan_hls ? 'lan_hls' : 'local_hls';
       return { key: k, url: u[k], scope: u.lan_hls ? 'lan' : 'local' };
@@ -538,6 +540,7 @@ function renderLive() {
     // S11: 「貼る → 再生」の手順を、ここに書く(1 行に 1 つ。順番が、ひと目でわかるように)
     note.textContent = '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く\n② リンクを貼る(Ctrl+V)\n③ 再生する(Enter)\n' + {
       internet: 'インターネット越しの友人も見られます。',
+      topaz: 'インターネット越しの友人も見られます。Cloudflare のリンクが出ないため、代わりの TopazChat のリンク(720p)です。',
       lan: '同じ LAN の人だけが見られます。',
       local: 'この PC でのみ見られます。',
     }[link.scope];
@@ -1376,7 +1379,7 @@ $('#btn-replay').addEventListener('click', () => control('replay'));
 function renderTopaz(st) {
   const card = $('#topaz-card');
   const tp = st.topaz || {};
-  const on = !!settings.topaz && st.phase === 'live';
+  const on = (!!settings.topaz || !!tp.auto) && st.phase === 'live';
   card.hidden = !on;
   if (!on) return;
   const url = (st.urls || {}).topaz_rtsp || '';

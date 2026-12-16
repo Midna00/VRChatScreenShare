@@ -1682,6 +1682,44 @@ class TunnelPublishTests(unittest.TestCase):
         self.assertIn("Cloudflare 側", s.warnings["tunnel"])
         self.assertGreaterEqual(s._tunnel_slow_retry_at, t0 + engine.TUNNEL_SLOW_RETRY_SEC - 1)
 
+    def test_topaz_takes_over_when_the_link_does_not_come(self):
+        s = self.make()
+        st = engine.Settings(tunnel=True)
+        started = []
+        s._start_topaz = lambda: started.append(s._topaz_key())
+        s.tunnel_state = "connecting"
+        with mock.patch.object(engine.time, "time", return_value=1000.0):
+            s._topaz_fallback_tick(st)                               # 待ち始め
+        with mock.patch.object(engine.time, "time", return_value=1000.0 + engine.TOPAZ_FALLBACK_SEC - 1):
+            s._topaz_fallback_tick(st)
+        self.assertEqual(started, [])                                # まだ待つ
+        with mock.patch.object(engine.time, "time", return_value=1000.0 + engine.TOPAZ_FALLBACK_SEC + 1):
+            s._topaz_fallback_tick(st)
+            s._topaz_fallback_tick(st)                               # 2 度は始めない
+        self.assertEqual(len(started), 1)
+        self.assertRegex(started[0], r"^vrcss[0-9a-f]{16}$")          # キーがなければ、この配信だけのキー
+        self.assertTrue(s.snapshot()["topaz"]["auto"])
+
+    def test_topaz_fallback_uses_the_saved_key_and_skips_when_not_needed(self):
+        s = self.make()
+        started = []
+        s._start_topaz = lambda: started.append(s._topaz_key())
+        s.settings = engine.Settings(tunnel=True, topaz_key="mykey")
+        s.tunnel_state = "failed"
+        s._tunnel_down_since = 1.0
+        s._topaz_fallback_tick(s.settings)
+        self.assertEqual(started, ["mykey"])
+        s2 = self.make()
+        s2._start_topaz = lambda: started.append("x")
+        s2.tunnel_state = "ok"
+        s2._tunnel_down_since = 1.0
+        s2._topaz_fallback_tick(engine.Settings(tunnel=True))         # リンクが出ているなら、使わない
+        self.assertEqual((started, s2._tunnel_down_since), (["mykey"], 0.0))
+        s2.tunnel_state = "failed"
+        s2._tunnel_down_since = 1.0
+        s2._topaz_fallback_tick(engine.Settings(tunnel=True, topaz=True))   # もともと TopazChat に送っているなら、何もしない
+        self.assertEqual(started, ["mykey"])
+
     def test_the_reconnect_note_says_why_when_the_name_is_missing(self):
         s = self.make()
         s._last_probe_err = engine.CF_NAME_MISSING

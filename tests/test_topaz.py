@@ -166,7 +166,7 @@ class StreamerTopazTests(unittest.TestCase):
         s._watch_topaz()
         self.assertEqual(s.topaz_state, "ok")
         self.assertEqual(s.urls["topaz_rtsp"], "rtspt://topaz.chat/live/MyKey_1")
-        self.assertEqual(s.snapshot()["topaz"], {"state": "ok"})
+        self.assertEqual(s.snapshot()["topaz"], {"state": "ok", "auto": False})
 
     def test_not_ok_before_the_wait_passes(self):
         s = live()

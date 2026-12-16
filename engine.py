@@ -153,6 +153,7 @@ FOLLOW_WAIT_MSG = "配信するウィンドウを待っています。見つか�
 FOLLOW_MAX_RESTARTS = 4                       # 追従: 同じウィンドウの取り込みが、30 秒のうちに、これだけ続けて止まったら、取り込めないとみなす
 TOPAZ_OK_SEC = 6                 # TopazChat: 送信を始めて、この秒数、続いたら「つながった」とみなす(つながらないときは、すぐ終了する)
 TOPAZ_STABLE_SEC = 30            # TopazChat: これより短く切れたものは、「安定していない」(失敗に数える)
+TOPAZ_FALLBACK_SEC = 45         # 外部公開のリンクが、この秒数、出ないままなら、代わりに TopazChat で配信する
 MAX_TOPAZ_FAILS = 5              # TopazChat: 続けて失敗した回数の上限
 MAX_RTSP_TUNNEL_FAILS = 4        # Pinggy: 続けて失敗した回数の上限(60 分ごとの切れは、失敗に数えない)
 PUBLISH_USER = "pub"             # 配信(publish)用のユーザー名。パスワードは、配信のたびに、ランダムに作る
@@ -4434,6 +4435,9 @@ class Streamer:
         self._rt_retry_at = 0.0
         self._rt_ok_at = 0.0
         self.topaz_state = "off"           # TopazChat: off / connecting / ok / failed
+        self._topaz_auto = False           # 外部公開のリンクが出ないので、代わりに TopazChat を使っている(設定は変えない)
+        self._topaz_auto_key = ""          # そのときの配信キー(設定にキーがなければ、この配信だけの使い捨て)
+        self._tunnel_down_since = 0.0
         self._rec = relay.Relay("録画", self._spawn_recorder, wanted=self._rec_wanted, log=self._log)   # 録画・リプレイの ffmpeg の見守り
         self._rec_file = ""                # いま録画しているファイル名(画面に出す)
         self._muted = False                # ホットキー・画面のボタンの「ミュート」で、音を無音にしている
@@ -4515,7 +4519,7 @@ class Streamer:
                 "fps": self.stats.get("fps", ""),
                 "speed": self.stats.get("speed", ""),
                 "tunnel": self.tunnel_state,
-                "topaz": {"state": self.topaz_state},
+                "topaz": {"state": self.topaz_state, "auto": self._topaz_auto},
                 "follow": self._follow_view(),
                 "video": self._video_stats(),
                 "rec": self._rec_view(),
@@ -4644,6 +4648,7 @@ class Streamer:
             self.topaz_state = "off"
             self._tp_started = self._tp_ok_at = self._tp_retry_at = 0.0
             self._tp_fails = 0
+            self._topaz_auto, self._topaz_auto_key, self._tunnel_down_since = False, "", 0.0
             self._tp_tail.clear()
             self._rec.reset()
             self._muted, self._mute_prev, self._hidden, self._hidden_hwnd = False, "", False, 0
@@ -6737,7 +6742,30 @@ class Streamer:
 
     # -- TopazChat(VRChat 向けの低遅延サービス。720p まで) --
     def _topaz_key(self) -> str:
-        return topaz.clean_key(self.settings.topaz_key) if self.settings else ""
+        key = topaz.clean_key(self.settings.topaz_key) if self.settings else ""
+        return key or (self._topaz_auto_key if self._topaz_auto else "")
+
+    def _topaz_fallback_tick(self, s: "Settings") -> None:
+        """外部公開(Cloudflare)のリンクが、TOPAZ_FALLBACK_SEC 秒、出ないままなら、代わりに TopazChat で配信する。
+        実機(2026-12): Cloudflare の一時公開の名前が、何分も DNS に載らず、リンクが出なかった。
+        あとでリンクが出ても、TopazChat は止めない(そのリンクを貼った人が、見られなくならないように)。"""
+        if s.topaz or self._topaz_auto:
+            return
+        if self.tunnel_state == "ok":
+            self._tunnel_down_since = 0.0
+            return
+        now = time.time()
+        if not self._tunnel_down_since:
+            self._tunnel_down_since = now
+            return
+        if now - self._tunnel_down_since < TOPAZ_FALLBACK_SEC:
+            return
+        self._topaz_auto = True
+        if not topaz.clean_key(s.topaz_key):
+            self._topaz_auto_key = "vrcss" + secrets.token_hex(8)       # 推測されにくい、この配信だけのキー
+        self._log("外部公開のリンクが出ないため、代わりに TopazChat で配信します")
+        self.warnings["topaz"] = "外部公開のリンクが出ないため、代わりに TopazChat のリンク(720p)を用意しています…"
+        self._start_topaz()
 
     def _start_topaz(self) -> None:
         """本体の配信(ローカルの MediaMTX)を、別の ffmpeg で読み、720p・2 Mbps 以下にして、TopazChat へ送る。"""
@@ -7293,7 +7321,12 @@ class Streamer:
                     self._rec_tick()
                 except Exception:  # noqa: BLE001
                     self._throttled_exception("watch5", "録画の監視で例外")
-            if s and s.topaz:
+            if s and s.tunnel:
+                try:
+                    self._topaz_fallback_tick(s)
+                except Exception:  # noqa: BLE001
+                    self._throttled_exception("watch6b", "TopazChat への切り替えで例外")
+            if s and (s.topaz or self._topaz_auto):
                 try:
                     self._watch_topaz()
                 except Exception:  # noqa: BLE001
