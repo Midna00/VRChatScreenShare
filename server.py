@@ -105,7 +105,7 @@ def copy_to_clipboard(text: str) -> bool:
     if not text.isascii():
         return False
     try:
-        clip = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "clip.exe")   # L2: アプリのフォルダの同名ファイルを拾わない
+        clip = str(paths.system32() / "clip.exe")   # L2: アプリのフォルダの同名ファイルを拾わない
         r = subprocess.run([clip], input=text.encode("ascii"), timeout=5, creationflags=CREATE_NO_WINDOW)
         return r.returncode == 0
     except Exception:
@@ -160,6 +160,7 @@ class AppServer:
         self.ui_dir = ui_dir
         self.logbuf = logbuf
         self.on_quit = on_quit
+        self.updating = False                   # 更新を入れるために終わるところ(終了の処理で、Windows の確認を待たない)
         self.token = secrets.token_urlsafe(24)
         self.settings = load_settings()
         self.devices = DeviceCache()
@@ -369,7 +370,7 @@ class AppServer:
                        "/api/control": self._control, "/api/open-videos": self._open_videos,
                        "/api/report": self._report, "/api/report/save": self._report_save, "/api/report/github": self._report_github,
                        "/api/stutter": self._stutter,
-                       "/api/window": self._window, "/api/blackout": self._blackout, "/api/diagnose": self._diagnose, "/api/pip": self._pip, "/api/rotate-link": self._rotate_link, "/api/phonecam/rotate": self._phonecam_rotate, "/api/low-priority": self._low_priority, "/api/world": self._world, "/api/resync": self._resync,
+                       "/api/window": self._window, "/api/blackout": self._blackout, "/api/diagnose": self._diagnose, "/api/pip": self._pip, "/api/rotate-link": self._rotate_link, "/api/phonecam/rotate": self._phonecam_rotate, "/api/low-priority": self._low_priority, "/api/world": self._world, "/api/browser-draw": self._browser_draw, "/api/resync": self._resync,
                        "/api/yt/resolve": self._yt_resolve, "/api/yt/copy": self._yt_copy,
                        "/api/yt/engine-update": self._yt_engine_update, "/api/yt/settings": self._yt_settings}
         if method == "GET" and path in routes_get:
@@ -512,7 +513,7 @@ class AppServer:
     def _app_update_apply(self, _b) -> tuple[int, dict]:
         if self.streamer.phase != "idle":
             return 409, {"ok": False, "error": "配信中は、更新できません(配信を止めてから更新してください)"}
-        ok, msg = self.app_updater.apply_in_background(self.on_quit, can_quit=lambda: self.streamer.phase == "idle")
+        ok, msg = self.app_updater.apply_in_background(self._quit_for_update, can_quit=lambda: self.streamer.phase == "idle")
         return (202 if ok else 409), {"ok": ok, "msg": msg, "error": "" if ok else msg}
 
     def _components(self, _q) -> dict:
@@ -695,6 +696,21 @@ class AppServer:
         """配信中の映像と音声の同期を合わせ直す(リンクは変わらない)。"""
         ok, msg = self.streamer.resync_av(auto=False)
         return (200 if ok else 409), {"ok": ok, "msg": msg, "error": "" if ok else msg}
+
+    def _quit_for_update(self) -> None:
+        """更新を入れるために終わる(終了の処理で、Windows の確認を待たない)。"""
+        self.updating = True
+        self.on_quit()
+
+    def _browser_draw(self, body: dict) -> tuple[int, dict]:
+        """隠れたブラウザも描き続ける設定を、使うかどうか。配信中でも、使える。"""
+        on = body.get("on")
+        if not isinstance(on, bool):
+            return 400, {"ok": False, "error": "on は、true か false で指定してください"}
+        _ok, msg = self.streamer.set_browser_keep_drawing(on)
+        self.settings = replace(self.settings, browser_keep_drawing=on)
+        self._persist()
+        return 200, {"ok": True, "msg": msg, "error": ""}
 
     def _world(self, body: dict) -> tuple[int, dict]:
         """VRChat のワールド移動の見張り(watch)と、移動したときの、リンクの自動コピー(autocopy)。どちらも、省略できる。配信中でも、使える。"""

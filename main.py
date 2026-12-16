@@ -224,6 +224,10 @@ def main() -> int:
     app = server.AppServer(streamer, paths.resource_dir() / "ui", logbuf, on_quit=quit_event.set)
     app.start()
     streamer._quiet.recover_until_done()  # 前回落ちて、PC では鳴らさない設定を戻せなかった分を、戻す
+    try:
+        streamer.tidy_browser_policy()    # 前に閉じたあとで戻し終えていた、ブラウザの設定の控えを片付ける(確認は出さない)
+    except Exception:  # noqa: BLE001
+        log.exception("ブラウザの設定の控えを確かめられません")
     app.start_update_check()          # 部品の更新を、裏で確認する(24 時間に 1 回まで。配信中は、しない)
     write_instance(app.port, app.token)
     app_updater.mark_started()        # 更新直後なら、適用スクリプトが、この印で起動を確認する(来なければ元の版に戻す)
@@ -266,7 +270,27 @@ def main() -> int:
         finally:
             app.stop()
             remove_instance()
+            if not app.updating:            # 更新のときは戻さない(確認の答えを待つと、更新が失敗する)。新しい版を閉じるときに戻す
+                restore_browser_policy(streamer)
     return 0
+
+
+RESTORE_WAIT_SEC = 90.0
+
+
+def restore_browser_policy(streamer, wait: float = RESTORE_WAIT_SEC) -> None:
+    """隠れたブラウザも描き続ける設定を、元に戻す(Windows の確認が出る)。答えを、wait 秒までしか待たない
+    (待ちきれなくても、確認に答えれば戻る。戻らなければ、次に閉じるときに、もう一度戻す)。"""
+    def run() -> None:
+        try:
+            streamer.restore_browser_policy()
+        except Exception:  # noqa: BLE001  (戻せなくても、終了は続ける)
+            log.exception("ブラウザの設定を元に戻せません")
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(wait)
+    if t.is_alive():
+        log.info("ブラウザの設定を戻す確認に、答えがないまま終了します(次に閉じるときに、もう一度戻します)")
 
 
 if __name__ == "__main__":

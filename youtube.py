@@ -680,7 +680,7 @@ def stop_worker(process: Optional[subprocess.Popen]) -> None:
     if process is None or process.poll() is not None:
         return
     if os.name == "nt":
-        taskkill = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "taskkill.exe")
+        taskkill = str(paths.system32() / "taskkill.exe")
         result = subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW, timeout=10)
         if result.returncode and process.poll() is None:
             process.kill()

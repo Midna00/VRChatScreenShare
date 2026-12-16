@@ -24,6 +24,8 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
+import paths
+
 HOST = "free.pinggy.io"
 PORT = 443
 KEY_TYPE = "ssh-rsa"
@@ -56,8 +58,7 @@ def key_fingerprint(key_b64: str = KEY_B64) -> str:
 
 def find_ssh() -> Optional[str]:
     """Windows 標準の OpenSSH(ssh.exe)。無ければ None(「オプション機能」で追加できる)。"""
-    root = os.environ.get("SystemRoot", r"C:\Windows")
-    p = Path(root) / "System32" / "OpenSSH" / "ssh.exe"
+    p = paths.system32() / "OpenSSH" / "ssh.exe"
     if p.exists():
         return str(p)
     return shutil.which("ssh")

@@ -57,5 +57,11 @@
 ## 7.9 自動音量(`audio_level`)
 - ffmpeg の `dynaudnorm`(`LEVELER`。`t=0.003`。0.01 では、効かなかった)。小さな音を持ち上げ、大きな音を、抑える。`audio_compress` と併用できる。試験: `tests/test_autolevel.py`(実際の音で、大小の差が縮まる)。
 
-## 7.10 そのほか(既存)
+## 7.10 隠れたブラウザも描き続ける(`browserpolicy.py` + `Streamer._browser_policy_tick`)
+- 配信の見張り(`_watch_loop`)で、映している窓と重ねている窓のプログラム名を、窓ごとに 1 回調べる。Chrome・Edge・Brave なら、裏で `BrowserPolicy.ensure` を呼ぶ(Windows の確認を待つ間も、配信は止めない)。
+- 断られたら、その配信の間は、もう聞かない(次の配信で、もう一度聞く)。設定 `browser_keep_drawing`(`POST /api/browser-draw`。配信中も変えられる)でやめられる。
+- 閉じるときに `main.restore_browser_policy` で戻す(更新のための終了では、戻さない)。起動のときに `tidy` で、戻し終えた控えを片付ける。
+- 試験: `tests/test_browserpolicy.py`(仮のレジストリ)。実機の確認(確認の画面・ブラウザが実際に描き続けるか)は、手で行う。
+
+## 7.11 そのほか(既存)
 音楽モード(曲名・波形・歌詞。`MediaWatcher`・`LyricsFeed`)、アプリごとの音(`MixFeeder`・`proccap.exe`)、録画・リプレイバッファ、ホットキー、待機の画像、設定セット、回線テスト(`speedtest.py`)、接続テスト(`selftest.py`)、部品の自動更新(`updater.py`)。仕様は、`README.md`。

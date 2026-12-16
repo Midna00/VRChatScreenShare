@@ -9,6 +9,20 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "VRChatScreenShare"
+
+
+def system32() -> Path:
+    """System32 の場所。環境変数(ほかのプログラムが書き換えられる)ではなく、Windows に聞く。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+            if 0 < n < 260:
+                return Path(buf.value)
+        except (OSError, AttributeError):
+            pass
+    return Path(r"C:\Windows\System32")
 FROZEN = bool(getattr(sys, "frozen", False))
 
 

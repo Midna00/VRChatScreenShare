@@ -335,7 +335,7 @@ class Updater:
 
     @staticmethod
     def _verify_signature(exe: Path, signer: str) -> None:
-        ps_exe = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+        ps_exe = str(paths.system32() / "WindowsPowerShell" / "v1.0" / "powershell.exe")
         # -Command の後ろの引数は $args に入らない(命令の文字列に連結される)ので、パスは環境変数で渡す
         ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:VRC_SIG_PATH; "
               "if ($s.Status -eq 'Valid' -and $s.SignerCertificate) { "

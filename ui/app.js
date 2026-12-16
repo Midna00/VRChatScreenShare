@@ -1418,6 +1418,7 @@ function renderAdvanced(phase) {
   setOptions($('#set-encoder'), [{ value: 'auto', label: '自動(おすすめ)' }, ...encs.map(e => ({ value: e, label: e }))], settings.encoder);
   $('#set-test').checked = settings.source === 'test';
   $('#set-cursor').checked = settings.show_cursor !== false;
+  $('#set-browser-draw').checked = settings.browser_keep_drawing !== false;
 
   { const el = $('#set-delay'); if (document.activeElement !== el) el.value = String(settings.audio_delay_ms || 0); }
   $('#set-compress').checked = !!settings.audio_compress;
@@ -1790,6 +1791,12 @@ $('#set-autoupdate').addEventListener('change', e => api('/api/components/auto',
 $('#set-lowlatency').addEventListener('change', e => { settings.low_latency = e.target.checked; scheduleSave(); });
 $('#set-adaptive').addEventListener('change', e => { settings.adaptive_bitrate = e.target.checked; scheduleSave(); });
 $('#set-cursor').addEventListener('change', e => { settings.show_cursor = e.target.checked; scheduleSave(); });
+$('#set-browser-draw').addEventListener('change', async e => {
+  const on = e.target.checked;
+  const r = await api('/api/browser-draw', { on }).catch(() => ({ ok: false }));
+  toast(r.ok ? r.msg : (r.error || '切り替えられませんでした'), { error: !r.ok });
+  if (r.ok) settings.browser_keep_drawing = on; else e.target.checked = !on;
+});
 $('#set-notify-sound').addEventListener('change', e => { settings.notify_sound = e.target.checked; scheduleSave(); });
 $('#set-music-source').addEventListener('change', e => { settings.music_source = e.target.value; scheduleSave(); render(); });
 /** 音楽の画面の見た目は、配信中も変えられる(配信中の画面に、すぐ映る)。止まっているときは、ふつうに保存する */

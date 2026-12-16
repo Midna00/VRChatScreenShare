@@ -180,8 +180,7 @@ def _check_safe_batch_path(p: Path) -> str:
 
 def _powershell_exe() -> str:
     """A9: アプリフォルダやカレントディレクトリからの DLL/EXE 乗っ取りを避けるため PowerShell をフルパスで返す。"""
-    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
-    return str(Path(sysroot) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    return str(paths.system32() / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 
 
 def verify_authenticode_signature(
@@ -307,8 +306,7 @@ def verify_release_package(
 
 def _system_exe(name: str) -> str:
     """L2: アプリフォルダやカレントディレクトリの同名ファイルを拾わないよう、System32 のフルパスで返す。"""
-    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
-    return str(Path(sysroot) / "System32" / name)
+    return str(paths.system32() / name)
 
 
 def write_apply_script(src_root: Path, install_dir: Path, staging_root: Path, log_file: Path,

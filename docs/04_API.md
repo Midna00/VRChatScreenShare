@@ -48,6 +48,7 @@ GET(`/api/` なしの静的: `/`, `/app.css`, `/app.js`, `/icon.svg`)と、次�
 | `POST /api/rotate-link` | — | リンクの合言葉を作り直す。配信中のみ(409) |
 | `POST /api/low-priority` | `{enabled: bool}` | 配信用のプロセスの優先度。bool 以外は 400。保存もする |
 | `POST /api/world` | `{watch?, autocopy?}` | ワールド移動の見張りの入り切りと、リンクの自動コピー(どちらも bool。両方 None は 400) |
+| `POST /api/browser-draw` | `{on: bool}` | 隠れたブラウザも描き続ける設定を、使うかどうか。配信中でも使える。bool 以外は 400。保存もする |
 | `POST /api/copy` | `{key}` | `urls[key]` を、クリップボードへ(`local_hls`/`lan_hls`/`public_hls`/`public_rtsp`/`topaz_rtsp` など) |
 | `POST /api/dismiss` | `{key}` | 警告を消す(`warnings[key]`) |
 

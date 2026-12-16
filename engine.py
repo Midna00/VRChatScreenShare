@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import browserpolicy
 import follow
 import hotkey
 import idleimage
@@ -371,6 +372,7 @@ class Settings:
     music_transition: bool = True   # 音楽モード: 曲切替時にクロスフェード・スライドイン・NEXT 表示を行う
     lyric_style: str = "standard"  # 音楽の画面のデザイン: standard(左にジャケット) | large(歌詞を大きく) | karaoke(色のカードに歌詞) | side(ジャケットを中央に)
     show_cursor: bool = True     # 画面・ウィンドウ配信にマウスカーソルを映す(False で隠す)
+    browser_keep_drawing: bool = True  # Chrome・Edge・Brave を映すとき、隠れても描き続ける設定を、アプリを閉じるまで入れる(browserpolicy.py)
     # S4: 既定はオフ。判定に使うのは ffmpeg の進み(PC の負荷)だけで、回線の混雑には反応しない。下げるときに配信を数秒止めて立て直す
     adaptive_bitrate: bool = False  # PC の負荷で映像の出力が遅れ続けたとき、自動でビットレートを下げる
     notify_sound: bool = True    # 回線復帰やリンク変更・ワールド移動を音で知らせる
@@ -2979,7 +2981,7 @@ class MediaWatcher:
         if not script.exists():
             log.warning("smtc_watch.ps1 が無いため、曲名はウィンドウのタイトルから取得します")
             return False
-        ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        ps = paths.system32() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         try:
             self._proc = subprocess.Popen(
                 [str(ps) if ps.exists() else "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -4138,6 +4140,8 @@ class Streamer:
         self._cover_file = d / "nowplaying_cover.png"
         self._lyric_file = d / "nowplaying_lyric.txt"
         self._quiet = quiet.QuietLocal(run_proccap, paths.data_dir() / "audio_quiet.json")    # PC では鳴らさない(VRChat の中で聞く)
+        self._browser_policy = browserpolicy.BrowserPolicy(paths.data_dir() / "browser_policy.json")  # 隠れたブラウザも描き続ける
+        self._policy_seen: set[int] = set()                                    # この配信で、ブラウザかどうかを調べたウィンドウ
         self._lyric_offsets_file = paths.data_dir() / "lyric_offsets.json"    # 曲ごとの、歌詞のタイミングの調整(秒。正 = 遅らせる)
         self._lyric_offsets: Optional[dict[str, float]] = None                 # 初めて使うときに読む
         self._lyric2_file = d / "nowplaying_lyric2.txt"
@@ -4365,6 +4369,9 @@ class Streamer:
             gen = self._gen
             self.error = ""
             self.warnings = {}
+            self._policy_seen = set()
+            if getattr(self, "_browser_policy", None) is not None:
+                self._browser_policy.declined = False         # 前の配信で断られても、この配信では、もう一度聞く
             self.urls = {}
             self.stats = {}
             self.tail.clear()
@@ -6778,6 +6785,62 @@ class Streamer:
                 self._throttled_exception("watch", "配信の監視で例外(監視を続けます)")
                 time.sleep(0.7)
 
+    def _browser_policy_tick(self, wc) -> None:
+        """映している窓(重ねている窓も)が Chrome・Edge・Brave なら、隠れても描き続ける設定を入れる(アプリを閉じるときに戻す)。"""
+        s, bp = self.settings, getattr(self, "_browser_policy", None)
+        if s is None or not s.browser_keep_drawing or bp is None or bp.declined:
+            return
+        seen = getattr(self, "_policy_seen", None)
+        if seen is None:
+            seen = self._policy_seen = set()
+        main = getattr(wc, "hwnd", 0) if getattr(wc, "monitor", -1) < 0 else 0
+        for hwnd in (main, getattr(wc, "pip_hwnd", 0)):
+            if not hwnd or hwnd in seen:
+                continue
+            exe = window_process(hwnd)[1].lower()
+            if not exe:
+                continue                                       # プログラム名が、まだわからない: 次の見回りで、もう一度調べる
+            seen.add(hwnd)
+            if exe in browserpolicy.BROWSERS:
+                threading.Thread(target=self._apply_browser_policy, args=(exe,), daemon=True).start()
+
+    BROWSER_ASK_MSG = ("ブラウザが隠れても映像が止まらないよう、Windows の確認を出しています。"
+                       "タスクバーで点滅しているときは、開いて「はい」を押してください(アプリを閉じるときに、元に戻します)。")
+
+    def _apply_browser_policy(self, exe: str) -> None:
+        self.warnings["browser"] = self.BROWSER_ASK_MSG
+        try:
+            r = self._browser_policy.ensure(exe)
+        except Exception:  # noqa: BLE001
+            log.exception("ブラウザの設定を入れられません")
+            r = "failed"
+        if r == "busy":
+            return                                            # 先に出した確認の答えを待っている(その結果で、知らせを書き換える)
+        self.warnings.pop("browser", None)
+        if r == "applied":
+            self._log("ブラウザが隠れても止まらないよう、設定を入れました(アプリを閉じるときに、元に戻します)")
+        elif r == "declined":
+            self.warnings["browser"] = "許可されなかったため、ブラウザが、ほかの窓に完全に隠れると、映像が止まります(次の配信で、もう一度聞きます)。"
+        elif r == "failed":
+            self.warnings["browser"] = "ブラウザが隠れても止まらない設定を、入れられませんでした。ブラウザが完全に隠れると、映像が止まります。"
+
+    def set_browser_keep_drawing(self, enabled: bool) -> tuple[bool, str]:
+        """隠れたブラウザも描き続ける設定を、使うかどうか(配信中でも)。オフにしても、入れた分は、アプリを閉じるときに戻す。"""
+        self._set_settings(browser_keep_drawing=bool(enabled))
+        if enabled:
+            self._policy_seen = set()                         # いま映しているブラウザにも、すぐ入れる
+            return True, "ブラウザが隠れても、映し続けます"
+        self.warnings.pop("browser", None)
+        return True, "オフにしました(入れた設定は、アプリを閉じるときに元に戻します)"
+
+    def tidy_browser_policy(self) -> None:
+        """起動のときに、戻し終えた控えを片付ける(確認は出さない)。"""
+        self._browser_policy.tidy()
+
+    def restore_browser_policy(self) -> bool:
+        """アプリを閉じるときに、ブラウザの設定を元に戻す(入れていなければ、何もしない)。"""
+        return self._browser_policy.restore()
+
     def _watch_audio_device(self) -> None:
         """M11: PC の出力デバイスの音を取り込んでいて、そのデバイスが無くなった(抜いた・切り替えた)ら、知らせて、取り直す。"""
         fd = self._feeder
@@ -6881,6 +6944,11 @@ class Streamer:
                                 self._pip_watch(wc)
                 except Exception:  # noqa: BLE001
                     self._throttled_exception("watch2", "ピクチャ・イン・ピクチャの見守りで例外")
+            if wc is not None:
+                try:
+                    self._browser_policy_tick(wc)
+                except Exception:  # noqa: BLE001  (設定を入れられなくても、配信の監視は止めない)
+                    self._throttled_exception("watch4", "ブラウザの設定で例外")
             if getattr(wc, "phone_main", False) and not self._hidden and not wc.capturing:
                 try:
                     wc._launch()

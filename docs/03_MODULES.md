@@ -8,6 +8,7 @@
 | `main.py` | 起動。多重起動の防止(`instance.json`)、ログ、UI の窓(Edge/Chrome のアプリ窓)、終了 | `main`, `existing_instance_url`, `open_app_window` |
 | `server.py` | 画面用のローカル HTTP サーバー。API の検証と、`Streamer` への橋渡し。設定の保存 | `AppServer`(経路の表は、`AppServer` の中の dict)、`load_settings`/`save_settings`、`DeviceCache`、`LogBuffer` |
 | `engine.py` | **配信の本体**(下に詳細) | `Settings`, `PRESETS`, `Streamer`, `WindowCapture`, `HlsProxy`, `*Feeder`, `build_ffmpeg_args` ほか |
+| `browserpolicy.py` | 隠れたブラウザも描き続ける設定を、Windows の確認を出して入れ、閉じるときに戻す(元の状態を控えに残す) | `BrowserPolicy`, `plan_apply`, `plan_restore`, `clean_backup`, `run_elevated` |
 | `follow.py` | ウィンドウの自動追従の、**純粋な判断**(ルール・優先順位・固定(pin)・猶予・一致判定) | `Follower`, `clean_rules`, `matches_loose`, `_fold` |
 | `diagnose.py` | 映らないときの診断。**純粋な判定** `analyze(facts)` と、実際の映像の確認(再生リストが進むか・真っ黒か) | `analyze`, `probe_playlist`, `probe_luma` |
 | `vrcworld.py` | VRChat のログの末尾を読み、ワールド移動を数える(名前は、読まない) | `WorldWatcher`, `newest_log` |
