@@ -7,11 +7,11 @@ const TOKEN = $('meta[name="vs-token"]').content;
 
 const PRESET_NAMES = { auto: '自動', recommended: '標準(1080p)', compat: '互換性優先', quality: '高画質', custom: 'カスタム' };
 const PRESET_DESC = {
-  recommended: '1080p・30fps。遅延が小さめです。視聴者 1 人あたり約 6Mbps を使います。VRChat で映らないときは「互換性優先」に戻してください。',
-  compat: '720p・30fps。VRChat・Quest・遅い回線・古い PC でも映りやすい、最初の設定です。視聴者 1 人あたり約 3Mbps を使います。',
-  quality: '上り回線に余裕があるとき向け。60fps で、視聴者 1 人あたり約 16Mbps を使います。VRChat での再生は、まだ確認できていません。',
+  recommended: '遅延が小さめです。見る人 1 人ごとに、上り約 6 Mbps を使います。映らないときは「互換性優先」に。',
+  compat: 'Quest・遅い回線・古い PC でも映りやすい、最初の設定です。見る人 1 人ごとに、上り約 3 Mbps を使います。',
+  quality: '上り回線に余裕があるとき向け。見る人 1 人ごとに、上り約 16 Mbps を使います。VRChat での再生は、まだ確かめていません。',
   custom: '下の項目を、自分で細かく決めます。',
-  auto: '配信中の PC の重さを見て、1080p・60fps 〜 720p・30fps の間で、自動で上げ下げします(1080p・30fps から始めます)。変えるときに、見る人の映像が 1〜2 秒止まります。VRChat で映らないときは「互換性優先」にしてください。',
+  auto: 'PC の重さに合わせて、1080p・60fps〜720p・30fps の間で上げ下げします(変えるとき、1〜2 秒止まります)。映らないときは「互換性優先」に。',
 };
 
 /** 画質の目安。画質は「1 画素・1 フレームあたりのビットレート」で決まる(fps を 2 倍にすると、同じ画質には約 2 倍が必要)。 */
@@ -435,7 +435,7 @@ function renderIdle(phase) {
     if (m.track) now.textContent = m.track;
     else if (m.spotify) now.textContent = 'Spotify は起動中です。再生すると、曲名が表示されます。';
     else if (settings.music_source === 'spotify') now.textContent = 'Spotify(デスクトップ版)が見つかりません。起動して再生すると、曲名が表示されます。';
-    else now.textContent = 'Spotify・YouTube Music(ブラウザ)・Apple Music 等で再生すると、配信中に曲名とジャケットが表示されます。';
+    else now.textContent = 'Spotify・Apple Music などで再生すると、配信に曲名とジャケットが映ります。';
   }
   const mons = devices ? devices.monitors : [];
   $('#field-monitor').hidden = isTest || settings.source !== 'monitor' || mons.length < 2;
@@ -447,7 +447,7 @@ function renderIdle(phase) {
   const pn = $('#phone-note');
   if (!pn.dataset.base) pn.dataset.base = pn.textContent;
   pn.textContent = settings.tunnel ? pn.dataset.base
-    : '「スマホ」を使うには、先に「公開」で「インターネットに公開」をオンにしてください(スマホのブラウザは、https の接続でないとカメラを使えません)。';
+    : '「スマホ」を使うには、先に「公開」で「インターネットに公開」をオンにしてください(カメラには https が要ります)。';
   pn.classList.toggle('warn-text', !settings.tunnel);
   $('#source-group').hidden = ['#field-monitor', '#field-window', '#music-block'].every(id => $(id).hidden);
   setOptions($('#sel-monitor'), mons.map(m => ({ value: m.index, label: m.label })), settings.monitor_index);
@@ -529,15 +529,15 @@ function renderLive() {
     box.classList.remove('ready');
     input.value = '';
     input.placeholder = 'リンクを準備しています…';
-    note.textContent = 'インターネットから見られるか確認しています。10〜20 秒かかります。リンクが出てから貼り付けてください。';
+    note.textContent = 'インターネットから見られるか確かめています(10〜20 秒)。リンクが出てから貼ってください。';
   } else {
     box.classList.add('ready');
     if (document.activeElement !== input) input.value = link.url || '';
-    note.textContent = {
-      // S11: 「貼る → 再生」の手順を、ここに書く
-      internet: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。インターネット越しの友人も見られます。',
-      lan: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。同じ LAN の人だけが見られます。',
-      local: '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く ② リンクを貼る(Ctrl+V)③ 再生(Enter)。この PC でのみ見られます。',
+    // S11: 「貼る → 再生」の手順を、ここに書く(1 行に 1 つ。順番が、ひと目でわかるように)
+    note.textContent = '① ワールドの動画プレイヤー(AVPro 対応)の URL 欄を開く\n② リンクを貼る(Ctrl+V)\n③ 再生する(Enter)\n' + {
+      internet: 'インターネット越しの友人も見られます。',
+      lan: '同じ LAN の人だけが見られます。',
+      local: 'この PC でのみ見られます。',
     }[link.scope];
     // 配信を始めて最初のリンクは、自動でコピーする(操作を減らすため)
     const sig = `${link.key}:${link.url}`;
@@ -567,6 +567,7 @@ function renderLive() {
   const a = st.audio || {};
   const meter = $('#meter-bar');
   const audioText = $('#audio-text');
+  meter.parentElement.hidden = a.mode === 'none';    // 音声がないときは、空の音量計を出さない
   if (a.mode === 'none') {
     audioText.textContent = '音声なし';
     meter.style.width = '0';
@@ -879,7 +880,7 @@ function sendBlackout() {
     catch { r = { ok: false, error: 'アプリと通信できませんでした' }; }
     finally { boInFlight--; }
     if (!r.ok) toastErr(r.error || '保存できませんでした');
-    else if (r.usable === false && r.enabled) toast('この配信は、映像を差し替えられない方式なので、いまは使えません。次の配信から、使えます(「画面」は、自動で、切り替えられる方式になります)');
+    else if (r.usable === false && r.enabled) toast('この配信の方式では、いまは使えません。次の配信から使えます。');
   }, 200);                                                    // 配信中でも、すぐ、反映される(サーバーが、その場で、確かめ直す)
 }
 function addBlackout(rule) {
@@ -1132,13 +1133,13 @@ function renderPhoneCam(st) {
     $('#phonecam-sub').textContent = '外部公開リンクの接続が完了すると QR コードを表示できます。';
   } else if (pc.connected) {
     $('#phonecam-status').textContent = `スマホカメラ接続中 · ${pc.fps || 0} fps`;
-    $('#phonecam-sub').textContent = isMain ? 'スマホのカメラ映像をメイン画面として配信しています（最初の 1 台に固定中）。' : 'スマホから映像を受信して小窓に重ねています（最初の 1 台に固定中）。';
+    $('#phonecam-sub').textContent = isMain ? 'スマホのカメラ映像をメイン画面として配信しています(最初の 1 台に固定中)。' : 'スマホから映像を受信して小窓に重ねています(最初の 1 台に固定中)。';
   } else if (showQr) {
     const rem = Math.max(1, Math.ceil((phoneQrUntil - Date.now()) / 1000));
     $('#phonecam-status').textContent = 'スマホで QR を読み取ってください';           // 毎秒変わる残り秒数は、読み上げの領域に入れない
-    $('#phonecam-sub').textContent = `あと ${rem} 秒で QR を隠します。※ 配信画面に QR が映り込まないようご注意ください。最初に接続した 1 台に固定されます（既定は外カメラ）。`;
+    $('#phonecam-sub').textContent = `あと ${rem} 秒で QR を隠します。配信画面に映り込まないよう注意してください。最初につないだ 1 台に固定されます。`;
   } else {
-    $('#phonecam-status').textContent = 'スマホカメラ待機中（QR 非表示）';
+    $('#phonecam-status').textContent = 'スマホカメラ待機中(QR 非表示)';
     $('#phonecam-sub').textContent = '配信画面への映り込みを防ぐため QR を隠しています。「QRを表示」を押してスマホで読み取ってください。';
   }
   if (showQr && url !== phoneQrUrl) {
@@ -1329,6 +1330,7 @@ function renderLiveControls(st) {
   const rsub = $('#resync-sub');
   const resyncBusy = !!av.busy || resyncPending;
   rb.disabled = resyncBusy;
+  rb.hidden = (st.audio || {}).mode === 'none';    // 音声がないときは、合わせる相手がない
   if (resyncBusy) {
     rsub.textContent = '同期を合わせ直しています…(1〜2 秒・リンクは変わりません)';
   } else if (typeof av.drift_ms === 'number') {
@@ -1848,6 +1850,7 @@ function renderEq() {
   for (let i = 0; i < 5; i++) {
     const sl = $(`#eq-${i}`), val = $(`#eq-${i}-val`);
     if (document.activeElement !== sl) sl.value = String(gains[i]);
+    fillTrack(sl);                                   // つまみの左側の塗りを、値に合わせる
     val.textContent = fmtDb(gains[i]);
   }
 }
@@ -1872,6 +1875,7 @@ for (let i = 0; i < 5; i++) {
     settings.audio_eq_preset = 'custom';
     settings.audio_eq_bands = cur;
     $(`#eq-${i}-val`).textContent = fmtDb(v);
+    fillTrack(e.target);
     $('#set-eq-preset').value = 'custom';
     $('#eq-desc').textContent = '5 つの帯域を -12〜+12 dB で自由に調整できます。';
     scheduleSave();
